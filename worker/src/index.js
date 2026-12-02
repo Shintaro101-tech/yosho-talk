@@ -179,7 +179,7 @@ export default {
       // Pin the models server-side so the key can't be used for anything else.
       if (pathname === '/live/sessions') {
         if (!body.session || body.transport?.type !== 'webrtc') return error(400, 'Invalid session request.', cors);
-        body.session.model = 'gpt-live-1';
+        body.session.model = 'gpt-live-1.1';
         if (body.session.delegation?.type === 'responses') {
           body.session.delegation.responses = { ...body.session.delegation.responses, model: env.BACKEND_MODEL };
         }

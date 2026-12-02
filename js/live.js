@@ -1,4 +1,4 @@
-// Minimal GPT-Live (gpt-live-1) WebRTC client for the browser.
+// Minimal GPT-Live (gpt-live-1.1) WebRTC client for the browser.
 //
 // The SDP exchange (POST /v1/live/sessions) goes through our Cloudflare Worker relay,
 // which adds the OpenAI API key. Audio then flows directly between browser and OpenAI.

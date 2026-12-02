@@ -6,7 +6,7 @@
 
 | 機能 | モデル | 1回の目安 |
 |---|---|---|
-| トーク・フレーズ練習 | GPT-Live 1（$0.05／分） | 1分 ¥8（60分で ¥480） |
+| トーク・フレーズ練習 | GPT-Live 1.1（$0.05／分） | 1分 ¥8（60分で ¥480） |
 | トーク中の裏方（ディスプレイ表示・単語保存など） | gpt-6.1-sol | 1回 約 ¥1〜2（10分のトークで3〜6回） |
 | トーク後のフィードバック | gpt-6.1-sol | 約 ¥3〜4 |
 | 辞書・質問チャット・単語帳の絵文字 | **gpt-5.4-mini**（入力 $0.75／出力 $4.50） | 約 ¥0.5〜1 |
@@ -104,7 +104,7 @@
 4. **新規登録の受付**：対応が追いつかないときは、招待コード制のまま人数を絞ることもできます。
 
 ## 参考にした料金
-- GPT-Live 1：$0.05／分（秒単位課金）— https://developers.openai.com/api/docs/models/gpt-live-1
+- GPT-Live 1.1：$0.05／分（秒単位課金。gpt-live-1 は 2027年6月1日に終了するため 2026年12月に移行）— https://developers.openai.com/api/docs/models/gpt-live-1.1
 - GPT-6.1 Sol：入力 $2／出力 $10（100万トークンあたり。2026年11月に GPT-5.5 の入力 $5／出力 $30 から切り替え）— https://developers.openai.com/api/docs/pricing
 - GPT-5.4 mini：入力 $0.75／出力 $4.50（100万トークンあたり）— https://developers.openai.com/api/docs/models/gpt-5.4-mini
 - Supabase Pro：$25／月（10万 MAU・8GB、コンピュート $10分込み）— https://supabase.com/pricing

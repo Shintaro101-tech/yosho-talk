@@ -5,7 +5,7 @@ OpenAI API キーをここに預け、アプリ（GitHub Pages）からはキー
 - 合言葉（`X-Passcode`）が正しいリクエストだけを OpenAI に転送
 - 許可したサイト（`ALLOWED_ORIGINS`）からのアクセスだけを受け付け
 - 1つの IP アドレスにつき 1分20回まで（合言葉の総当たり対策）
-- 使うモデルはサーバー側で固定（GPT-Live は `gpt-live-1`、単語保存・抽出は `BACKEND_MODEL`）
+- 使うモデルはサーバー側で固定（GPT-Live は `gpt-live-1.1`、単語保存・抽出は `BACKEND_MODEL`）
 - オリジナルの声の作成（prompt-to-voice、`/v1/audio/voices`）も中継します
 - 辞書のイメージ写真を Pixabay で検索します（`PIXABAY_KEY` を登録したときだけ）
 - アカウント（Supabase）でログインした人は、プランごとの月の上限（トーク時間と、辞書・質問・フィードバックそれぞれの回数）までだけ使えます（`SUPABASE_URL`・`SUPABASE_SERVICE_KEY`・`INVITE_CODE` を設定したとき。手順は `supabase/README.md`）

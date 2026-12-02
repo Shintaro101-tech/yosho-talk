@@ -721,7 +721,7 @@ ${transcript || '(nothing yet)'}${shown ? `\nAlready on the display:\n${shown}` 
     meter = createMeter();
     live = new LiveSession({
       session: {
-        model: 'gpt-live-1',
+        model: 'gpt-live-1.1',
         instructions,
         audio: { output: { voice: voiceFor(state.avatar).voice } },
         delegation: {

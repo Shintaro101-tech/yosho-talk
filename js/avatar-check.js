@@ -194,7 +194,7 @@ async function playPreview(key, voiceId, button, stage) {
   let lastSpeech = 0;
   p.live = new LiveSession({
     session: {
-      model: 'gpt-live-1',
+      model: 'gpt-live-1.1',
       instructions: `You are ${a.persona}\n${a.accent}${custom ? `\nYour voice: ${custom.prompt}` : ''}
 This is a short voice preview, not a conversation. When asked, introduce yourself in two or three short sentences (your name and one favourite novel), then stop.`,
       audio: { output: { voice: custom ? { id: custom.id } : voiceId } },

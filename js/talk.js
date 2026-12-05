@@ -5,6 +5,7 @@ import { AVATARS, avatarHTML, avatarKey, lipSync, voiceFor } from './avatars.js'
 import { LiveSession, responsesJSON } from './live.js';
 import { bookCover } from './books.js';
 import { openAskBox, closeAskBox } from './askbox.js';
+import { lookUpBook, needsBookInfo } from './bookinfo.js';
 
 export const MODES = {
   impressions: {
@@ -126,7 +127,9 @@ function bookContext(book) {
     reading: 'They are reading it now and have not finished it — never spoil anything beyond what they have read.',
     want: 'They have NOT started reading it yet (it is on their "want to read" list) — do not reveal anything about the plot beyond the basic premise.',
   }[book.status] || 'They may not have finished it — never spoil anything beyond what they have read.';
-  return `They chose the book "${book.title}"${book.author ? ` by ${book.author}` : ''}. ${status}${book.memo ? ` Their own notes (may be Japanese): ${book.memo}` : ''}`;
+  return `They chose the book "${book.title}"${book.author ? ` by ${book.author}` : ''}. ${status}${book.memo ? ` Their own notes (may be Japanese): ${book.memo}` : ''}${book.about ? `
+About the book (looked up on the web; rely on it over your own memory, which may not include recent books):
+${book.about}` : ''}`;
 }
 
 // The latest earlier talk about this book, so the avatar can pick up where they left off.
@@ -401,6 +404,7 @@ export function renderTalk(el, [bookIdParam]) {
     if (getBook(pendingPractice.bookId)) state.bookId = pendingPractice.bookId;
     pendingPractice = null;
   }
+  lookUpBook(getBook(state.bookId)); // the book chosen last time, ready before the talk
 
   function drawSetup() {
     const locked = state.status !== 'idle' && state.status !== 'ended';
@@ -485,12 +489,14 @@ export function renderTalk(el, [bookIdParam]) {
     $('#moreBooks', setup)?.addEventListener('click', () => pickOtherBook(state.bookId, (id) => {
       state.bookId = s.talkBookId = id;
       save();
+      lookUpBook(getBook(id)); // in the background, so it's ready when the talk starts
       drawSetup();
       $('.book-pick', setup).scrollLeft = 0; // the chosen book now comes first
     }));
     $$('[data-book]', setup).forEach((b) => (b.onclick = () => {
       state.bookId = s.talkBookId = b.dataset.book;
       pickOne('data-book', b);
+      lookUpBook(getBook(b.dataset.book));
     }));
     $$('[data-av]', setup).forEach((b) => (b.onclick = () => {
       state.avatar = s.avatar = b.dataset.av;
@@ -702,6 +708,11 @@ export function renderTalk(el, [bookIdParam]) {
     state.status = 'connecting';
     drawSetup();
     drawStage();
+    // A book the AI may not know (a new one): look it up first, once (at most 25 s).
+    if (book && !resume && needsBookInfo(book)) {
+      toast('この本の情報を調べています（初回だけ）…');
+      await Promise.race([lookUpBook(book), new Promise((r) => setTimeout(r, 25000))]);
+    }
 
     let instructions = practice
       ? buildPracticeInstructions({ book, avatar: state.avatar, level: state.level, name, phrases: practice })

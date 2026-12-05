@@ -30,12 +30,15 @@ const MAX_BODY = 200_000;
 // The jobs the app sends to /responses. Each has its own monthly limit (plans table) and
 // model: feedback after a talk uses the main model, the short jobs the cheaper one.
 // dict: dictionary entries, ask: the question chat, visual: photo keywords for word-book
-// words (made in the background, so the learner never sees this count).
+// words (made in the background, so the learner never sees this count), book: a web
+// search for a book the model may not know (new books), once per book; it is counted
+// with visual (counts: the job whose limit and count it shares).
 const JOBS = {
   dict: { light: true, limit: '今月の辞書の利用回数が上限に達しました' },
   ask: { light: true, limit: '今月の質問チャットの利用回数が上限に達しました' },
   feedback: { light: false, limit: '今月のフィードバックの回数が上限に達しました' },
   visual: { light: true, limit: '今月の単語の写真キーワードの作成が上限に達しました' },
+  book: { light: true, counts: 'visual', webSearch: true, limit: '今月の本の情報の検索が上限に達しました' },
 };
 // Old app versions send only "light".
 const jobOf = (body) => (JOBS[body.kind] ? body.kind : body.light ? 'dict' : 'feedback');
@@ -122,10 +125,11 @@ export default {
         // The app reports the talk time itself, a minute at a time (POST /usage/talk).
       } else if (req.method === 'POST' && pathname === '/responses') {
         const job = jobOf(await req.clone().json().catch(() => ({})));
-        const limit = account.limits[`${job}_calls`];
+        const counter = JOBS[job].counts || job;
+        const limit = account.limits[`${counter}_calls`];
         if (limit <= 0) return error(402, '招待コードを入力すると、この機能を使えるようになります。', cors, 'PLAN');
-        if (account.usage[`${job}_calls`] >= limit) return error(402, `${JOBS[job].limit}。来月1日にリセットされます。`, cors, 'AI_LIMIT');
-        await addUsage(env, account, 0, job);
+        if (account.usage[`${counter}_calls`] >= limit) return error(402, `${JOBS[job].limit}。来月1日にリセットされます。`, cors, 'AI_LIMIT');
+        await addUsage(env, account, 0, counter);
       }
     }
 
@@ -190,12 +194,14 @@ export default {
         if (!name || prompt.length < 20) return error(400, 'Give a name and a voice description.', cors);
         body = { type: 'prompt', model: 'auto', name, prompt };
       } else {
+        const job = JOBS[jobOf(body)];
         body = {
-          model: JOBS[jobOf(body)].light ? env.LIGHT_MODEL || 'gpt-5.4-mini' : env.BACKEND_MODEL,
+          model: job.light ? env.LIGHT_MODEL || 'gpt-5.4-mini' : env.BACKEND_MODEL,
           instructions: body.instructions,
           input: body.input,
           text: body.text,
           max_output_tokens: 4000,
+          ...(job.webSearch && { tools: [{ type: 'web_search' }] }),
         };
       }
 
@@ -303,8 +309,9 @@ async function loadAccount(env, token) {
   };
 }
 
-const LIMITS = ['talk_minutes', ...Object.keys(JOBS).map((j) => `${j}_calls`)];
-const COUNTS = ['talk_seconds', ...Object.keys(JOBS).map((j) => `${j}_calls`)];
+const COUNTERS = Object.keys(JOBS).filter((j) => !JOBS[j].counts);
+const LIMITS = ['talk_minutes', ...COUNTERS.map((j) => `${j}_calls`)];
+const COUNTS = ['talk_seconds', ...COUNTERS.map((j) => `${j}_calls`)];
 const counts = (row) => Object.fromEntries(COUNTS.map((k) => [k, row?.[k] ?? 0]));
 
 // Adds talk seconds and/or one call of a job to this month's usage.

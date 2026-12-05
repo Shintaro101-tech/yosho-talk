@@ -862,3 +862,9 @@ body.logged-out .nav, body.logged-out .player-chip { display: none; }
 .voice-tip p { margin: 6px 0 0; line-height: 1.6; }
 .voice-tip ul { margin: 6px 0 0; padding-left: 1.2em; line-height: 1.6; }
 .voice-tip li + li { margin-top: 4px; }
+.book-about summary { cursor: pointer; list-style: none; }
+.book-about summary::-webkit-details-marker { display: none; }
+.book-about summary h2 { display: inline; }
+.book-about summary h2::after { content: ' ›'; color: var(--muted, #888); }
+.book-about[open] summary h2::after { content: ' ⌄'; }
+.about-text { white-space: pre-line; line-height: 1.6; }

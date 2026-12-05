@@ -2,6 +2,7 @@ import { $, $$, esc, formatDate, formatDuration, openDialog, stars, today, toast
 import { data, addBook, updateBook, deleteBook, getBook } from './store.js';
 import { installBanner } from './install.js';
 import { coverSrc, cacheCover } from './covers.js';
+import { lookUpBook, needsBookInfo } from './bookinfo.js';
 
 const STATUS = {
   want: { label: '読みたい', cls: 'st-want' },
@@ -191,6 +192,9 @@ export function openBookForm(book, done) {
       <label>メモ・感想（トークのときアバターに伝わります）
         <textarea name="memo" rows="3" placeholder="好きな場面、印象に残った言葉、どこまで読んだか など">${esc(b.memo || '')}</textarea>
       </label>
+      ${book ? `<label>本の情報（英語・トークのときアバターが参考にします）
+        <textarea name="about" rows="4" placeholder="空欄なら、次のトークの前にAIがウェブで調べます">${esc(b.about || '')}</textarea>
+      </label>` : ''}
       <div class="actions">
         <button type="button" class="btn btn-ghost" data-close>キャンセル</button>
         <button class="btn btn-primary">${book ? '保存' : '追加'}</button>
@@ -251,8 +255,16 @@ export function openBookForm(book, done) {
       v.author = v.author.trim();
       v.rating = +v.rating;
       if (v.status === 'finished' && !v.finishDate) v.finishDate = today();
-      if (book) updateBook(book.id, v);
-      else addBook(v);
+      if (book) {
+        v.about = (v.about || '').trim();
+        // Another book now (or the info was emptied): look it up again.
+        if (v.title !== book.title || v.author !== (book.author || '') || !v.about) {
+          if (v.about === (book.about || '') || !v.about) v.about = '';
+          v.aboutTried = false;
+        }
+        updateBook(book.id, v);
+        lookUpBook(getBook(book.id));
+      } else lookUpBook(addBook(v));
       done?.();
     },
   });
@@ -286,15 +298,24 @@ async function searchBooks(field, query, box, onPick) {
   if (!q) return;
   box.innerHTML = `<p class="mini muted">検索中…</p>`;
   const japanese = JA.test(q);
-  const [ndl, ol] = await Promise.all([
+  const [ndl, ab, ol] = await Promise.all([
     japanese ? searchNDL(field, q).catch(() => null) : [],
+    japanese ? [] : searchAppleBooks(field, q).catch(() => null),
     searchOpenLibrary(field, q).catch(() => null),
   ]);
-  if (ndl === null && ol === null) {
+  if (ndl === null && ab === null && ol === null) {
     box.innerHTML = `<p class="mini muted">検索できませんでした（オフライン？）。下の欄に直接入力して登録できます。</p>`;
     return;
   }
-  const docs = [...(ndl || []), ...(ol || [])].slice(0, 20);
+  // Apple Books lists new books at once; Open Library can take months. The same book
+  // from both is shown once (Apple's entry first).
+  const seen = new Set();
+  const docs = [...(ndl || []), ...(ab || []), ...(ol || [])].filter((d) => {
+    const key = `${d.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')}|${(d.author.split(',')[0].trim().split(/\s+/).pop() || '').toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 20);
   if (!docs.length) {
     box.innerHTML = `<p class="mini muted">見つかりませんでした。言葉を変えるか、下の欄に直接入力してください。</p>`;
     return;
@@ -321,6 +342,31 @@ async function searchOpenLibrary(field, q) {
     thumb: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-S.jpg` : '',
     cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : '',
   }));
+}
+
+// Apple Books (iTunes Search API: free, no key): lists new books from their release day,
+// always with a cover. Ebook editions, so the US store has the English-language ones.
+async function searchAppleBooks(field, q) {
+  const attribute = field === 'title' ? '&attribute=titleTerm' : field === 'author' ? '&attribute=authorTerm' : '';
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=ebook&entity=ebook${attribute}&limit=12&country=us`;
+  const j = await (await fetch(url)).json();
+  const results = (j.results || []).filter((r) => r.trackName);
+  // Translations come as "Title. Dzień Odsiewu" / "Title - version française": keep the
+  // original when the same author has it.
+  const titles = new Set(results.map((r) => `${r.trackName.toLowerCase()}|${r.artistName}`));
+  return results.filter((r) => {
+    const base = r.trackName.split(/\s*[.:–-]\s+|\s+[–-]\s*|\s+\(/)[0].toLowerCase();
+    return base === r.trackName.toLowerCase() || !titles.has(`${base}|${r.artistName}`);
+  }).map((r) => {
+    const art = r.artworkUrl100 || '';
+    return {
+      title: r.trackName,
+      author: r.artistName || '',
+      year: (r.releaseDate || '').slice(0, 4),
+      thumb: art.replace(/\/100x100bb\./, '/120x120bb.'),
+      cover: art.replace(/\/100x100bb\./, '/400x400bb.'),
+    };
+  });
 }
 
 // 国立国会図書館サーチ OpenSearch (RSS). Its order is not by relevance, so keep books from
@@ -445,6 +491,17 @@ export function renderBookDetail(el, [id]) {
         </div>
       </section>
 
+      ${b.about || b.aboutTried || needsBookInfo(b) ? `
+      <details class="card book-about">
+        <summary><h2>📖 本の情報 <small class="muted">AIがウェブで調べた内容（トークで使います）</small></h2></summary>
+        ${b.about ? `<p class="about-text" lang="en">${esc(b.about)}</p>`
+          : b.aboutTried ? '<p class="mini muted">見つかりませんでした。「編集」から自分で書くこともできます。</p>'
+          : '<p class="mini muted">まだ調べていません。次のトークの前に調べます。</p>'}
+        <div class="actions-left">
+          <button class="btn btn-sm" id="aboutAgain">🔍 調べ直す</button>
+        </div>
+      </details>` : ''}
+
       <section class="card">
         <h2>🗂️ この本から学んだ単語 <small class="muted">${words.length}</small></h2>
         ${words.length ? `<ul class="chips">${words.map((v) => `<li title="${esc(v.meaning)}">${esc(v.term)}</li>`).join('')}</ul>`
@@ -462,6 +519,14 @@ export function renderBookDetail(el, [id]) {
       </section>`;
 
     $('#edit', el).onclick = () => openBookForm(b, draw);
+    const again = $('#aboutAgain', el);
+    if (again) again.onclick = async () => {
+      again.disabled = true;
+      again.textContent = '調べています…';
+      const about = await lookUpBook(b, { force: true });
+      if (!about) toast('この本の情報は見つかりませんでした');
+      if (getBook(b.id)) draw();
+    };
     const fin = $('#finish', el);
     if (fin) fin.onclick = () => { updateBook(b.id, { status: 'finished', finishDate: b.finishDate || today() }); draw(); };
     $('#del', el).onclick = () => {

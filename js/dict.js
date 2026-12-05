@@ -319,15 +319,18 @@ export function renderDict(el, [param]) {
   }
 
   // Voice input: one word or phrase, English or Japanese (諦める etc.).
-  const { stop: stopVoice } = attachVoice(form, form.q, {
+  const voice = attachVoice(form, form.q, {
     kind: 'dict',
     append: false,
     oneLine: true,
+    sendLabel: '調べる',
+    hint: [$('.search-row', form), 'afterend'],
     onError: (message) => toast(message, 'error'),
   });
-  form.onsubmit = (ev) => {
+  // Searching while recording finishes the recording first.
+  form.onsubmit = async (ev) => {
     ev.preventDefault();
-    stopVoice();
+    await voice.finish();
     lookUp(form.q.value, form.ctx.value.trim());
   };
   drawRecent();
@@ -341,7 +344,7 @@ export function renderDict(el, [param]) {
   });
   if (param) lookUp(param);
   else setTimeout(() => form.q.focus(), 50);
-  return () => { stopVoice(); closeAskBox(); };
+  return () => { voice.cancel(); closeAskBox(); };
 }
 
 // The device's most natural voice, in the chosen accent (see speech.js).

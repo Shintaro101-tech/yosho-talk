@@ -66,11 +66,13 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
   });
-  form.onsubmit = (e) => { e.preventDefault(); stopVoice(); send(ta.value); };
+  // Sending while recording finishes the recording first.
+  form.onsubmit = async (e) => { e.preventDefault(); await voice.finish(); send(ta.value); };
 
-  // Voice input: the text lands in the box, sent with 送信 so it can be fixed first.
-  const { stop: stopVoice } = attachVoice(root, ta, {
+  // Voice input: the text lands in the box (and can be fixed before sending).
+  const voice = attachVoice(root, ta, {
     kind: 'ask',
+    hint: [form, 'beforebegin'],
     onError: (message) => add('ai', esc(message)).classList.add('ask-error'),
   });
 
@@ -124,7 +126,7 @@ Answer their questions about these expressions, grammar, vocabulary, nuance or u
 
   current = {
     root,
-    stopVoice,
+    stopVoice: voice.cancel,
     // Open the box with a question started about one phrase.
     prefill(text) { setOpen(true); ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); },
   };

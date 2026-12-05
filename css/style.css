@@ -882,11 +882,21 @@ body.logged-out .nav, body.logged-out .player-chip { display: none; }
 .voice-mic { flex-shrink: 0; min-width: 40px; height: 40px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 1.05rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: min-width .15s, background .15s; }
 .voice-mic .voice-bars { display: none; align-items: center; gap: 3px; height: 22px; }
 .voice-mic .voice-bars i { width: 4px; height: 100%; border-radius: 2px; background: #fff; transform: scaleY(.15); transition: transform .06s linear; }
-.voice-mic.on { min-width: 64px; background: var(--danger); border-color: var(--danger); box-shadow: 0 0 0 4px rgba(180, 35, 24, .18); }
+.voice-mic.on { min-width: 76px; background: var(--danger); border-color: var(--danger); box-shadow: 0 0 0 4px rgba(180, 35, 24, .18); }
 .voice-mic.on .voice-icon { display: none; }
 .voice-mic.on .voice-bars { display: inline-flex; }
+.voice-mic .voice-stop { display: none; width: 10px; height: 10px; border-radius: 2px; background: #fff; margin-right: 6px; flex: none; }
+.voice-mic.on .voice-stop { display: inline-block; }
 .voice-mic.busy { cursor: wait; }
 .voice-mic.busy .voice-icon { font-size: 0; width: 18px; height: 18px; border: 2.5px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: voiceSpin .8s linear infinite; }
 @keyframes voiceSpin { to { transform: rotate(360deg); } }
 .voice-listening { border-color: var(--danger) !important; background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
 @media (prefers-reduced-motion: reduce) { .voice-mic.busy .voice-icon { animation-duration: 2s; } }
+
+.voice-hint { margin: 6px 0 0; font-size: .78rem; font-weight: 700; color: var(--danger); line-height: 1.6; }
+.voice-hint small { font-weight: 400; color: var(--muted); }
+.ask-panel .voice-hint { margin: 0; padding: 6px 12px 0; }
+.voice-hint b { display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 4px; background: var(--danger); color: #fff; font-size: .5rem; vertical-align: -2px; margin: 0 2px; }
+.voice-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: 0; border-radius: 50%; background: var(--danger); animation: voiceBlink 1s ease-in-out infinite; }
+.voice-dot.busy { background: none; border: 2px solid var(--line); border-top-color: var(--accent); width: 10px; height: 10px; animation: voiceSpin .8s linear infinite; }
+@keyframes voiceBlink { 50% { opacity: .25; } }

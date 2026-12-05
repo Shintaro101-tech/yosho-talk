@@ -81,6 +81,8 @@ export default {
 
     if (!env.PASSCODE || !env.OPENAI_API_KEY) return error(500, 'Server is not configured (missing secrets).', cors);
     const { pathname } = url;
+    // Older app versions sent uncounted "so far" transcripts (partial=1): no longer taken.
+    if (pathname === '/transcribe' && url.searchParams.get('partial')) return error(400, 'Partial transcripts are no longer supported.', cors);
 
     // Who is calling: an account (limited by its plan) or the owner (passcode, no limits).
     let account = null;
@@ -129,12 +131,12 @@ export default {
         // The app reports the talk time itself, a minute at a time (POST /usage/talk).
       } else if (req.method === 'POST' && pathname === '/transcribe') {
         // Voice input for the question chat or the dictionary: counted with that job, once
-        // per recording (the "so far" transcripts while speaking, partial=1, aren't).
+        // per recording.
         const job = url.searchParams.get('kind') === 'dict' ? 'dict' : 'ask';
         const limit = account.limits[`${job}_calls`];
         if (limit <= 0) return error(402, '招待コードを入力すると、この機能を使えるようになります。', cors, 'PLAN');
         if (account.usage[`${job}_calls`] >= limit) return error(402, `${JOBS[job].limit}。来月1日にリセットされます。`, cors, 'AI_LIMIT');
-        if (!url.searchParams.get('partial')) await addUsage(env, account, 0, job);
+        await addUsage(env, account, 0, job);
       } else if (req.method === 'POST' && pathname === '/responses') {
         const job = jobOf(await req.clone().json().catch(() => ({})));
         const counter = JOBS[job].counts || job;
@@ -263,8 +265,11 @@ export default {
 // WebSocket; this relays it to OpenAI's realtime transcription and sends the text
 // back as it comes. The first message signs in: { type: 'auth', token | passcode, kind }.
 // Only audio and "end of a phrase" go up, so the key can't be used for anything else.
-// A session ends after LIVE_SECONDS whatever happens (it is paid by the minute).
-const LIVE_SECONDS = 65;
+// An account's recording is counted once, when its first phrase is sent (nothing said:
+// not counted). A session ends LIVE_SECONDS after OpenAI is connected whatever happens
+// (it is paid by the minute; the app records at most a minute).
+const LIVE_SECONDS = 80;
+const SIGN_IN_SECONDS = 20;
 const LIVE_EVENTS = new Set([
   'input_audio_buffer.committed',
   'conversation.item.input_audio_transcription.delta',
@@ -275,15 +280,14 @@ const LIVE_EVENTS = new Set([
 
 async function liveTranscribe(req, env) {
   if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
-  if (env.LIMITER) {
-    const { success } = await env.LIMITER.limit({ key: req.headers.get('CF-Connecting-IP') || 'unknown' });
-    if (!success) return new Response('Too many requests.', { status: 429 });
-  }
   const [client, server] = Object.values(new WebSocketPair());
   server.accept();
   let upstream = null;
   let signingIn = false;
   let closed = false;
+  let account = null;
+  let job = 'ask';
+  let counted = false;
   const tell = (obj) => { try { server.send(JSON.stringify(obj)); } catch { /* gone */ } };
   const close = (reason = '') => {
     if (closed) return;
@@ -293,7 +297,7 @@ async function liveTranscribe(req, env) {
     try { server.close(1000, 'done'); } catch { /* gone */ }
     try { upstream?.close(1000, 'done'); } catch { /* gone */ }
   };
-  const limit = setTimeout(() => close(), LIVE_SECONDS * 1000);
+  let limit = setTimeout(() => close('Sign-in took too long.'), SIGN_IN_SECONDS * 1000);
 
   server.addEventListener('close', () => close());
   server.addEventListener('message', async (ev) => {
@@ -304,20 +308,31 @@ async function liveTranscribe(req, env) {
         upstream.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: msg.audio }));
       } else if (msg.type === 'input_audio_buffer.commit') {
         upstream.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+        if (account && !counted) {
+          counted = true;
+          await addUsage(env, account, 0, job);
+        }
       }
       return;
     }
     if (signingIn || msg.type !== 'auth') return;
     signingIn = true;
     if (!env.OPENAI_API_KEY || !env.PASSCODE) return close('Server is not configured (missing secrets).');
-    const job = msg.kind === 'dict' ? 'dict' : 'ask';
-    if (msg.token && env.SUPABASE_URL && env.SUPABASE_SERVICE_KEY) {
-      const account = await loadAccount(env, String(msg.token));
+    job = msg.kind === 'dict' ? 'dict' : 'ask';
+    const token = msg.token && env.SUPABASE_URL && env.SUPABASE_SERVICE_KEY ? String(msg.token) : '';
+    // Requests per minute, as for the other routes: per login, else per IP address.
+    const limiter = token ? env.ACCOUNT_LIMITER || env.LIMITER : env.LIMITER;
+    if (limiter) {
+      const key = token ? `t:${(await sha256(new TextEncoder().encode(token))).slice(0, 32)}` : req.headers.get('CF-Connecting-IP') || 'unknown';
+      const { success } = await limiter.limit({ key });
+      if (!success) return close('短い時間に操作が多すぎました。1分ほど待ってからもう一度お試しください。');
+    }
+    if (token) {
+      account = await loadAccount(env, token);
       if (!account) return close('ログインの有効期限が切れました。もう一度ログインしてください。');
       const max = account.limits[`${job}_calls`];
       if (max <= 0) return close('招待コードを入力すると、この機能を使えるようになります。');
       if (account.usage[`${job}_calls`] >= max) return close(`${JOBS[job].limit}。来月1日にリセットされます。`);
-      await addUsage(env, account, 0, job);
     } else if (!(await sameText(String(msg.passcode || ''), env.PASSCODE))) {
       return close('Wrong passcode.');
     }
@@ -328,6 +343,8 @@ async function liveTranscribe(req, env) {
     if (closed) { try { res.webSocket.close(); } catch { /* gone */ } return; }
     upstream = res.webSocket;
     upstream.accept();
+    clearTimeout(limit);
+    limit = setTimeout(() => close(), LIVE_SECONDS * 1000);
     upstream.send(JSON.stringify({
       type: 'session.update',
       session: {

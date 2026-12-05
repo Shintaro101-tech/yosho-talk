@@ -711,11 +711,13 @@ export function renderTalk(el, [bookIdParam]) {
     drawStage();
     // A book the AI may not know (a new one): look it up first, once (at most 25 s).
     if (book && !resume && needsBookInfo(book)) {
+      const talkId = state.talkId;
       state.lookingUp = true;
       drawStage();
       await Promise.race([lookUpBook(book), new Promise((r) => setTimeout(r, 25000))]);
+      // Ended while waiting, or ended and started again (that start goes on by itself).
+      if (state.talkId !== talkId || state.status !== 'connecting') return;
       state.lookingUp = false;
-      if (state.status !== 'connecting') return; // ended while waiting
       drawStage();
     }
 

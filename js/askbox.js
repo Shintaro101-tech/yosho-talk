@@ -58,10 +58,12 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
     root.classList.toggle('open', open);
     fab.setAttribute('aria-expanded', String(open));
     if (open) setTimeout(() => ta.focus(), 50);
+    else voice.cancel(); // closing the panel drops a recording (the mic would stay on unseen)
   };
   fab.onclick = () => setOpen(panel.hidden);
   $('[data-ask-close]', root).onclick = () => setOpen(false);
-  root.querySelectorAll('[data-suggest]').forEach((b) => (b.onclick = () => send(b.dataset.suggest)));
+  // A suggestion asked while recording drops the recording (its text would land later).
+  root.querySelectorAll('[data-suggest]').forEach((b) => (b.onclick = () => { voice.cancel(); send(b.dataset.suggest); }));
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`; });
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }

@@ -7,20 +7,19 @@
 // The text comes live: the microphone is streamed (only while someone is speaking)
 // through the relay to OpenAI's realtime transcription, and words appear as they are
 // said. Should that fail, the recording itself (always kept as well) is transcribed
-// instead: the part so far every couple of seconds, and all of it at the end. The
-// models tell Japanese from English by themselves.
+// at the end instead. The models tell Japanese from English by themselves.
 
 import { $ } from './util.js';
 import { relayPost, ensurePasscode, relaySocketUrl, relaySocketAuth } from './api.js';
 
 export const canListen = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 const MAX_SECONDS = 60;
-const PARTIAL_EVERY = 2500; // ms between "so far" transcripts (when not live)
 const QUIET_AFTER_SPEECH = 4000; // ms of silence after speaking that ends a recording
 const QUIET_AT_START = 8000; // ms of silence before anything is said
 const SPEECH_LEVEL = 0.03; // loudness (0–1) that counts as speaking
 const PHRASE_GAP = 600; // ms of silence that ends a phrase (sent off to be finished)
 const PRE_ROLL = 300; // ms of sound kept from just before speech starts
+const MIN_PHRASE = 120; // ms of sound a phrase needs (OpenAI refuses under 100 ms)
 const LIVE_RATE = 24000; // what the realtime transcription takes (PCM16 mono)
 const BARS = 5;
 
@@ -94,8 +93,6 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
     const original = field.value;
     const startedAt = Date.now();
     let spokeAt = 0; // when speech was last heard (0: not yet)
-    let sentUpTo = 0; // spokeAt when the last "so far" transcript was asked for
-    let partialBusy = false;
     let done = false;
     let lastText = '';
 
@@ -105,8 +102,8 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       field.value = before + text;
       field.dispatchEvent(new Event('input'));
     };
-    const transcribe = async (partial) => {
-      const res = await relayPost(`/transcribe?kind=${kind}${partial ? '&partial=1' : ''}`, new Blob(chunks, { type: mime() }));
+    const transcribe = async () => {
+      const res = await relayPost(`/transcribe?kind=${kind}`, new Blob(chunks, { type: mime() }));
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error?.message || `HTTP ${res.status}`);
       return tidy(j.text);
@@ -154,20 +151,6 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       raf = requestAnimationFrame(tick);
     };
 
-    // ---- not live: the recording so far, a couple of seconds at a time — only when
-    // something new was said since the last time (skipped while one is on its way)
-    const partialTimer = setInterval(async () => {
-      if (live.active() || partialBusy || done || !chunks.length) return;
-      if (hearing() && spokeAt <= sentUpTo) return;
-      sentUpTo = spokeAt;
-      partialBusy = true;
-      try {
-        const text = await transcribe(true);
-        if (!done && !live.active() && text) put(text);
-      } catch { /* the final text still comes */ }
-      partialBusy = false;
-    }, PARTIAL_EVERY);
-
     const onHide = () => { if (document.hidden) session?.stop(false); };
     document.addEventListener('visibilitychange', onHide);
 
@@ -175,7 +158,6 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
     const finished = new Promise((r) => (resolveDone = r));
     const end = async (cancelled) => {
       const couldHear = hearing();
-      clearInterval(partialTimer);
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onHide);
       bars.forEach((b) => (b.style.transform = ''));
@@ -193,13 +175,15 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       }
       show('busy');
       pending = finished;
-      // Live: the last phrase is finished off; otherwise (or if that gave nothing) the
-      // whole recording is transcribed.
-      let text = live.active() ? tidy(await live.finish()) : '';
+      // Live: the last phrase is finished off; otherwise (or if that gave nothing, or a
+      // phrase went missing) the whole recording is transcribed.
+      let text = '';
+      if (live.active()) text = tidy(await live.finish());
+      else live.close();
       audioCtx?.close();
       if (!text) {
         try {
-          text = await transcribe(false);
+          text = await transcribe();
         } catch (err) {
           onError?.(`音声を文字にできませんでした：${err.message}`);
         }
@@ -232,8 +216,8 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
 // Live transcription through the relay's WebSocket. Sound goes up only around speech
 // (with a moment before it); a pause ends a phrase, which is then finished by the
 // model. onText(text) gets everything heard so far, each time it grows.
-// active(): whether it is working; finish(): ends the last phrase and resolves with the
-// final text (or '' if it failed); close(): drops it.
+// active(): whether sound has gone to it; finish(): ends the last phrase and resolves
+// with the final text ('' if it failed or a phrase never came back); close(): drops it.
 function startLive({ audioCtx, source, kind, hearing, onText }) {
   const off = { active: () => false, finish: async () => '', close() {} };
   if (!audioCtx || !source || !audioCtx.createScriptProcessor || !window.WebSocket) return off;
@@ -245,6 +229,8 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
   const order = []; // phrase ids, in order
   const phrases = new Map(); // id → { text, done }
   let waiting = null; // resolves finish() once every phrase is done
+  let sentAudio = false; // any sound sent (or queued)
+  let commits = 0; // phrases ended ("commit" sent)
   const fail = (why) => {
     if (failed) return;
     failed = true;
@@ -254,6 +240,8 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
   };
   const send = (obj) => {
     if (failed) return;
+    if (obj.type === 'input_audio_buffer.append') sentAudio = true;
+    else commits++;
     const text = JSON.stringify(obj);
     if (ready) ws.send(text);
     else if (queue.length < 400) queue.push(text);
@@ -264,7 +252,8 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
     if (!phrases.has(id)) { phrases.set(id, { text: '', done: false }); order.push(id); }
     return phrases.get(id);
   };
-  const allDone = () => order.every((id) => phrases.get(id).done);
+  // Every phrase sent has come back finished.
+  const allDone = () => order.length >= commits && order.every((id) => phrases.get(id).done);
 
   (async () => {
     try {
@@ -282,6 +271,7 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
           fail(m.message || m.error?.message || 'error');
         } else if (m.type === 'input_audio_buffer.committed') {
           phrase(m.item_id);
+          if (allDone()) waiting?.();
         } else if (m.type === 'conversation.item.input_audio_transcription.delta') {
           phrase(m.item_id).text += m.delta || '';
           onText(joined());
@@ -333,7 +323,7 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
       send(append(frame));
       unsentMs += ms;
     } else {
-      if (unsentMs > 120) { send({ type: 'input_audio_buffer.commit' }); unsentMs = 0; }
+      if (unsentMs >= MIN_PHRASE) { send({ type: 'input_audio_buffer.commit' }); unsentMs = 0; }
       preRoll.push(frame);
       preRollMs += ms;
       while (preRollMs > PRE_ROLL && preRoll.length > 1) { preRoll.shift(); preRollMs -= ms; }
@@ -342,21 +332,20 @@ function startLive({ audioCtx, source, kind, hearing, onText }) {
   const stopAudio = () => { try { proc.disconnect(); source.disconnect(proc); } catch { /* gone */ } };
 
   return {
-    active: () => !failed && (ready || queue.length > 0 || order.length > 0),
+    active: () => !failed && sentAudio,
     async finish() {
       stopAudio();
       if (failed) return '';
-      if (unsentMs > 120) send({ type: 'input_audio_buffer.commit' });
+      if (unsentMs >= MIN_PHRASE) send({ type: 'input_audio_buffer.commit' });
       unsentMs = 0;
       // Wait for the last phrases (at most 5 s), then close.
-      await new Promise((resolve) => {
-        if (order.length && allDone() && !queue.length && ready) { resolve(); return; }
-        const t = setTimeout(resolve, 5000);
-        waiting = () => { clearTimeout(t); resolve(); };
-        // A phrase just sent is only known once it is committed: check again shortly.
-        setTimeout(() => { if (order.length && allDone()) waiting?.(); }, 1500);
-      });
-      const text = failed && !order.length ? '' : joined();
+      if (commits && !(ready && allDone())) {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 5000);
+          waiting = () => { clearTimeout(t); resolve(); };
+        });
+      }
+      const text = failed || !allDone() ? '' : joined();
       try { ws?.close(); } catch { /* gone */ }
       return text;
     },

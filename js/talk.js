@@ -527,14 +527,15 @@ export function renderTalk(el, [bookIdParam]) {
     $('#avatarBox', el).dataset.state = state.status;
     $('#avName', el).textContent = a.name;
     const labels = { idle: '準備OK', connecting: '接続中…', live: '会話中', pausing: '一時停止中…', paused: '一時停止中', ending: '終了処理中…', ended: '終了しました', lost: '接続が切れました' };
-    $('#statusText', el).textContent = labels[state.status] || state.status;
+    $('#statusText', el).textContent = state.lookingUp ? '本の情報を探しています…' : labels[state.status] || state.status;
     $('#statusDot', el).className = `status-dot ${state.status}`;
     const c = $('#controls', el);
     if (state.status === 'idle' || state.status === 'ended') {
       c.innerHTML = `<button class="btn btn-primary btn-lg" id="start">🎙️ ${state.nextPractice ? '練習を始める' : 'トークを始める'}</button>`;
       $('#start', c).onclick = () => start(state.nextPractice);
     } else if (state.status === 'live' || state.status === 'connecting' || state.status === 'lost') {
-      c.innerHTML = `
+      c.innerHTML = `${state.lookingUp ? `
+        <p class="lookup-note" role="status"><span class="book-flip" aria-hidden="true">📖</span>この本の情報を探しています。少しお待ちください（初回だけ）<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>` : ''}
         <button class="btn" id="mute">${state.muted ? '🔇 ミュート中' : '🎤 マイクON'}</button>
         <button class="btn btn-danger" id="stop">■ 終了</button>`;
       $('#mute', c).onclick = () => { state.muted = !state.muted; live?.setMuted(state.muted); drawStage(); };
@@ -710,8 +711,12 @@ export function renderTalk(el, [bookIdParam]) {
     drawStage();
     // A book the AI may not know (a new one): look it up first, once (at most 25 s).
     if (book && !resume && needsBookInfo(book)) {
-      toast('この本の情報を調べています（初回だけ）…');
+      state.lookingUp = true;
+      drawStage();
       await Promise.race([lookUpBook(book), new Promise((r) => setTimeout(r, 25000))]);
+      state.lookingUp = false;
+      if (state.status !== 'connecting') return; // ended while waiting
+      drawStage();
     }
 
     let instructions = practice
@@ -916,6 +921,13 @@ ${transcript || '(nothing yet)'}${shown ? `\nAlready on the display:\n${shown}` 
   }
 
   async function stop({ silent = false } = {}) {
+    if (state.lookingUp) {
+      // Still looking the book up: nothing has started yet, so just go back.
+      state.lookingUp = false;
+      state.status = 'idle';
+      if (!silent) { drawSetup(); drawStage(); }
+      return;
+    }
     if (!live && state.status !== 'paused') return;
     state.status = 'ending';
     if (!silent) drawStage();

@@ -6,13 +6,11 @@ import { $, esc } from './util.js';
 import { ensurePasscode } from './api.js';
 import { responsesText } from './live.js';
 import { canUseAI } from './cloud.js';
+import { voiceButtonsHTML, attachVoice } from './voiceinput.js';
 
 let current = null;
 
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const VOICE_LANG_KEY = 'yoshotalk:askVoiceLang';
-const voiceLang = () => { try { return localStorage.getItem(VOICE_LANG_KEY) || 'ja-JP'; } catch { return 'ja-JP'; } };
-const setVoiceLang = (l) => { try { localStorage.setItem(VOICE_LANG_KEY, l); } catch { /* not kept */ } };
 
 // phrases: feedback phrases [{ polished, key_phrase, meaning_ja, why_ja, you_said }]
 // words: [{ term, meaning, example }] (or a function returning them, read when asking)
@@ -45,10 +43,7 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
       </div>
       <form class="ask-form">
         <textarea name="q" rows="1" placeholder="例：${esc(suggestions[0] || 'この表現')} のニュアンスは？" aria-label="質問"></textarea>
-        ${Recognition ? `<span class="ask-voice">
-          <button type="button" class="ask-lang" aria-label="音声入力の言語">${voiceLang() === 'en-US' ? 'EN' : '日'}</button>
-          <button type="button" class="ask-mic" aria-label="音声で入力" aria-pressed="false">🎤</button>
-        </span>` : ''}
+        ${voiceButtonsHTML(VOICE_LANG_KEY)}
         <button class="btn btn-primary btn-sm" aria-label="送信">送信</button>
       </form>
     </section>`;
@@ -75,45 +70,11 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
   });
   form.onsubmit = (e) => { e.preventDefault(); stopVoice(); send(ta.value); };
 
-  // Voice input: speech becomes text in the box (sent with 送信, so it can be fixed first).
-  // 日 / EN switches the language it listens for.
-  let rec = null;
-  const mic = $('.ask-mic', root);
-  const stopVoice = () => rec?.stop();
-  if (mic) {
-    const langBtn = $('.ask-lang', root);
-    langBtn.onclick = () => {
-      stopVoice();
-      setVoiceLang(voiceLang() === 'en-US' ? 'ja-JP' : 'en-US');
-      langBtn.textContent = voiceLang() === 'en-US' ? 'EN' : '日';
-    };
-    mic.onclick = () => {
-      if (rec) { stopVoice(); return; }
-      rec = new Recognition();
-      rec.lang = voiceLang();
-      rec.interimResults = true;
-      rec.continuous = true;
-      const before = ta.value ? `${ta.value.trimEnd()} ` : '';
-      rec.onresult = (e) => {
-        ta.value = before + [...e.results].map((r) => r[0].transcript).join('');
-        ta.dispatchEvent(new Event('input'));
-      };
-      rec.onerror = (e) => {
-        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-          add('ai', 'マイクが使えませんでした。ブラウザ（または iPhone の設定）で、マイクと音声認識を許可してください。').classList.add('ask-error');
-        }
-      };
-      rec.onend = () => {
-        rec = null;
-        mic.classList.remove('on');
-        mic.setAttribute('aria-pressed', 'false');
-        ta.focus();
-      };
-      rec.start();
-      mic.classList.add('on');
-      mic.setAttribute('aria-pressed', 'true');
-    };
-  }
+  // Voice input: the text lands in the box, sent with 送信 so it can be fixed first.
+  const { stop: stopVoice } = attachVoice(root, ta, {
+    langKey: VOICE_LANG_KEY,
+    onDenied: () => add('ai', 'マイクが使えませんでした。ブラウザ（または iPhone の設定）で、マイクと音声認識を許可してください。').classList.add('ask-error'),
+  });
 
   const add = (role, html) => {
     const p = document.createElement('div');

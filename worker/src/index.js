@@ -22,7 +22,8 @@
 // Secrets (wrangler secret put): OPENAI_API_KEY, PASSCODE, PIXABAY_KEY (optional),
 //   SUPABASE_SERVICE_KEY, INVITE_CODE (accounts)
 // Vars (wrangler.toml): ALLOWED_ORIGINS, BACKEND_MODEL, LIGHT_MODEL, SUPABASE_URL,
-//   IMAGE_MODEL, IMAGE_QUALITY, TRANSCRIBE_MODEL (voice input; default gpt-transcribe)
+//   IMAGE_MODEL, IMAGE_QUALITY, TRANSCRIBE_MODEL (voice input; default gpt-transcribe),
+//   LIVE_TRANSCRIBE_MODEL (live voice input; default gpt-live-transcribe)
 
 const OPENAI = 'https://api.openai.com/v1';
 const MAX_BODY = 200_000;
@@ -64,6 +65,8 @@ export default {
 
     // Covers: before the rate limit (a book search asks for up to 12 at once).
     const url = new URL(req.url);
+    // Live voice input (a WebSocket; it signs in with its first message).
+    if (url.pathname === '/transcribe/live') return liveTranscribe(req, env);
     if (req.method === 'GET' && url.pathname === '/cover') return bookCover(url.searchParams.get('isbn'), cors);
 
     // Requests per minute: per login (people on one school network share an IP address),
@@ -255,6 +258,100 @@ export default {
     return error(404, 'Not found.', cors);
   },
 };
+
+// Live voice input: the browser streams its microphone (PCM16, 24 kHz, base64) over a
+// WebSocket; this relays it to OpenAI's realtime transcription and sends the text
+// back as it comes. The first message signs in: { type: 'auth', token | passcode, kind }.
+// Only audio and "end of a phrase" go up, so the key can't be used for anything else.
+// A session ends after LIVE_SECONDS whatever happens (it is paid by the minute).
+const LIVE_SECONDS = 65;
+const LIVE_EVENTS = new Set([
+  'input_audio_buffer.committed',
+  'conversation.item.input_audio_transcription.delta',
+  'conversation.item.input_audio_transcription.completed',
+  'conversation.item.input_audio_transcription.failed',
+  'error',
+]);
+
+async function liveTranscribe(req, env) {
+  if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
+  if (env.LIMITER) {
+    const { success } = await env.LIMITER.limit({ key: req.headers.get('CF-Connecting-IP') || 'unknown' });
+    if (!success) return new Response('Too many requests.', { status: 429 });
+  }
+  const [client, server] = Object.values(new WebSocketPair());
+  server.accept();
+  let upstream = null;
+  let signingIn = false;
+  let closed = false;
+  const tell = (obj) => { try { server.send(JSON.stringify(obj)); } catch { /* gone */ } };
+  const close = (reason = '') => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(limit);
+    if (reason) tell({ type: 'relay.error', message: reason });
+    try { server.close(1000, 'done'); } catch { /* gone */ }
+    try { upstream?.close(1000, 'done'); } catch { /* gone */ }
+  };
+  const limit = setTimeout(() => close(), LIVE_SECONDS * 1000);
+
+  server.addEventListener('close', () => close());
+  server.addEventListener('message', async (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return close('Invalid message.'); }
+    if (upstream) {
+      if (msg.type === 'input_audio_buffer.append' && typeof msg.audio === 'string' && msg.audio.length < 200_000) {
+        upstream.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: msg.audio }));
+      } else if (msg.type === 'input_audio_buffer.commit') {
+        upstream.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+      }
+      return;
+    }
+    if (signingIn || msg.type !== 'auth') return;
+    signingIn = true;
+    if (!env.OPENAI_API_KEY || !env.PASSCODE) return close('Server is not configured (missing secrets).');
+    const job = msg.kind === 'dict' ? 'dict' : 'ask';
+    if (msg.token && env.SUPABASE_URL && env.SUPABASE_SERVICE_KEY) {
+      const account = await loadAccount(env, String(msg.token));
+      if (!account) return close('ログインの有効期限が切れました。もう一度ログインしてください。');
+      const max = account.limits[`${job}_calls`];
+      if (max <= 0) return close('招待コードを入力すると、この機能を使えるようになります。');
+      if (account.usage[`${job}_calls`] >= max) return close(`${JOBS[job].limit}。来月1日にリセットされます。`);
+      await addUsage(env, account, 0, job);
+    } else if (!(await sameText(String(msg.passcode || ''), env.PASSCODE))) {
+      return close('Wrong passcode.');
+    }
+    const res = await fetch(`${OPENAI}/realtime?intent=transcription`, {
+      headers: { Upgrade: 'websocket', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    }).catch(() => null);
+    if (!res?.webSocket) return close(`OpenAI did not accept the connection (${res?.status || 'network'}).`);
+    if (closed) { try { res.webSocket.close(); } catch { /* gone */ } return; }
+    upstream = res.webSocket;
+    upstream.accept();
+    upstream.send(JSON.stringify({
+      type: 'session.update',
+      session: {
+        type: 'transcription',
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            transcription: { model: env.LIVE_TRANSCRIBE_MODEL || 'gpt-live-transcribe', languages: ['ja', 'en'] },
+            turn_detection: null,
+          },
+        },
+      },
+    }));
+    upstream.addEventListener('message', (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (LIVE_EVENTS.has(m.type)) tell(m);
+    });
+    upstream.addEventListener('close', () => close());
+    upstream.addEventListener('error', () => close('The connection to OpenAI failed.'));
+    tell({ type: 'relay.ready' });
+  });
+  return new Response(null, { status: 101, webSocket: client });
+}
 
 // A book's cover by ISBN-13, from the first source that has one: openBD, 版元ドットコム,
 // then Google Books. Google answers with a grey "no image" picture instead of an error,

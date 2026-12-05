@@ -1,21 +1,27 @@
 // Voice input for a text field: 🎤 records; it stops when 🎤 is pressed again, when the
 // form is sent (send / search finishes the recording first), after a few seconds of
 // silence, when the app goes to the background, or after a minute. While recording,
-// the button turns into a sound meter with a stop mark and a line above or below says
-// how to stop; the recording so far is sent through the relay to OpenAI's speech-to-text
-// every couple of seconds (only when something new was said), so the text fills in as
-// you speak, and the whole recording once more at the end for the final text. The model
-// tells Japanese from English by itself.
+// the button turns into a sound meter with a stop mark, and a line above or below says
+// how to stop.
+//
+// The text comes live: the microphone is streamed (only while someone is speaking)
+// through the relay to OpenAI's realtime transcription, and words appear as they are
+// said. Should that fail, the recording itself (always kept as well) is transcribed
+// instead: the part so far every couple of seconds, and all of it at the end. The
+// models tell Japanese from English by themselves.
 
 import { $ } from './util.js';
-import { relayPost, ensurePasscode } from './api.js';
+import { relayPost, ensurePasscode, relaySocketUrl, relaySocketAuth } from './api.js';
 
 export const canListen = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 const MAX_SECONDS = 60;
-const PARTIAL_EVERY = 2500; // ms between "so far" transcripts
+const PARTIAL_EVERY = 2500; // ms between "so far" transcripts (when not live)
 const QUIET_AFTER_SPEECH = 4000; // ms of silence after speaking that ends a recording
 const QUIET_AT_START = 8000; // ms of silence before anything is said
 const SPEECH_LEVEL = 0.03; // loudness (0–1) that counts as speaking
+const PHRASE_GAP = 600; // ms of silence that ends a phrase (sent off to be finished)
+const PRE_ROLL = 300; // ms of sound kept from just before speech starts
+const LIVE_RATE = 24000; // what the realtime transcription takes (PCM16 mono)
 const BARS = 5;
 
 // The button, or '' where the browser can't record.
@@ -35,7 +41,7 @@ export function voiceButtonHTML() {
 export function attachVoice(root, field, { kind = 'ask', append = true, oneLine = false, sendLabel = '送信', hint, onError } = {}) {
   const mic = $('.voice-mic', root);
   let session = null; // the recording now, if any
-  let pending = null; // the final transcript on its way
+  let pending = null; // the final text on its way
   const finish = () => (session ? session.stop(false) : pending || Promise.resolve());
   const cancel = () => { session?.stop(true); };
   if (!mic) return { finish, cancel };
@@ -106,21 +112,27 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       return tidy(j.text);
     };
 
-    // Every frame: the sound meter, and the silence check.
-    let raf = 0;
     let analyser = null;
+    let source = null;
     if (audioCtx) {
       audioCtx.resume?.();
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 512;
-      audioCtx.createMediaStreamSource(stream).connect(analyser);
+      source = audioCtx.createMediaStreamSource(stream);
+      source.connect(analyser);
     }
+    // Hearing works only while the audio context runs (a phone may keep it suspended):
+    // otherwise no meter, no live text and no silence check, just the time limit.
+    const hearing = () => analyser && audioCtx.state === 'running';
+
+    // ---- live text
+    const live = startLive({ audioCtx, source, kind, hearing, onText: (text) => { if (!done) put(tidy(text)); } });
+
+    // ---- every frame: the sound meter, the silence check and the hint
+    let raf = 0;
     const samples = new Uint8Array(512);
     const shape = [0.55, 0.8, 1, 0.8, 0.55];
     let level = 0;
-    // Hearing works only while the audio context runs (a phone may keep it suspended):
-    // otherwise no meter and no silence check, just the time limit.
-    const hearing = () => analyser && audioCtx.state === 'running';
     const tick = () => {
       const now = Date.now();
       if (hearing()) {
@@ -142,16 +154,16 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       raf = requestAnimationFrame(tick);
     };
 
-    // The recording so far, a couple of seconds at a time — only when something new was
-    // said since the last time (skipped while one is on its way).
+    // ---- not live: the recording so far, a couple of seconds at a time — only when
+    // something new was said since the last time (skipped while one is on its way)
     const partialTimer = setInterval(async () => {
-      if (partialBusy || done || !chunks.length) return;
+      if (live.active() || partialBusy || done || !chunks.length) return;
       if (hearing() && spokeAt <= sentUpTo) return;
       sentUpTo = spokeAt;
       partialBusy = true;
       try {
         const text = await transcribe(true);
-        if (!done && text) put(text);
+        if (!done && !live.active() && text) put(text);
       } catch { /* the final text still comes */ }
       partialBusy = false;
     }, PARTIAL_EVERY);
@@ -168,11 +180,12 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       document.removeEventListener('visibilitychange', onHide);
       bars.forEach((b) => (b.style.transform = ''));
       stream.getTracks().forEach((t) => t.stop());
-      audioCtx?.close();
       session = null;
       const size = chunks.reduce((n, c) => n + c.size, 0);
       if (cancelled || size < 1000 || (couldHear && !spokeAt)) { // dropped, or nothing was said
         done = true;
+        live.close();
+        audioCtx?.close();
         if (cancelled || !lastText) field.value = original;
         show('idle');
         resolveDone();
@@ -180,14 +193,19 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
       }
       show('busy');
       pending = finished;
-      try {
-        const text = await transcribe(false);
-        done = true;
-        if (text) put(text);
-      } catch (err) {
-        done = true;
-        onError?.(`音声を文字にできませんでした：${err.message}`);
+      // Live: the last phrase is finished off; otherwise (or if that gave nothing) the
+      // whole recording is transcribed.
+      let text = live.active() ? tidy(await live.finish()) : '';
+      audioCtx?.close();
+      if (!text) {
+        try {
+          text = await transcribe(false);
+        } catch (err) {
+          onError?.(`音声を文字にできませんでした：${err.message}`);
+        }
       }
+      done = true;
+      if (text) { lastText = ''; put(text); }
       pending = null;
       show('idle');
       field.focus();
@@ -209,4 +227,159 @@ export function attachVoice(root, field, { kind = 'ask', append = true, oneLine 
     tick();
   };
   return { finish, cancel };
+}
+
+// Live transcription through the relay's WebSocket. Sound goes up only around speech
+// (with a moment before it); a pause ends a phrase, which is then finished by the
+// model. onText(text) gets everything heard so far, each time it grows.
+// active(): whether it is working; finish(): ends the last phrase and resolves with the
+// final text (or '' if it failed); close(): drops it.
+function startLive({ audioCtx, source, kind, hearing, onText }) {
+  const off = { active: () => false, finish: async () => '', close() {} };
+  if (!audioCtx || !source || !audioCtx.createScriptProcessor || !window.WebSocket) return off;
+
+  let ws = null;
+  let ready = false;
+  let failed = false;
+  const queue = []; // messages waiting for the connection
+  const order = []; // phrase ids, in order
+  const phrases = new Map(); // id → { text, done }
+  let waiting = null; // resolves finish() once every phrase is done
+  const fail = (why) => {
+    if (failed) return;
+    failed = true;
+    console.warn('Live voice input unavailable, using the recording instead:', why);
+    try { ws?.close(); } catch { /* gone */ }
+    waiting?.();
+  };
+  const send = (obj) => {
+    if (failed) return;
+    const text = JSON.stringify(obj);
+    if (ready) ws.send(text);
+    else if (queue.length < 400) queue.push(text);
+  };
+  const joined = () => order.map((id) => phrases.get(id)?.text.trim()).filter(Boolean)
+    .reduce((all, t) => (!all ? t : /[A-Za-z0-9.,!?]$/.test(all) && /^[A-Za-z0-9]/.test(t) ? `${all} ${t}` : all + t), '');
+  const phrase = (id) => {
+    if (!phrases.has(id)) { phrases.set(id, { text: '', done: false }); order.push(id); }
+    return phrases.get(id);
+  };
+  const allDone = () => order.every((id) => phrases.get(id).done);
+
+  (async () => {
+    try {
+      ws = new WebSocket(relaySocketUrl('/transcribe/live'));
+      const timer = setTimeout(() => fail('timeout'), 6000);
+      ws.onopen = async () => ws.send(JSON.stringify({ type: 'auth', kind, ...(await relaySocketAuth()) }));
+      ws.onmessage = (e) => {
+        let m;
+        try { m = JSON.parse(e.data); } catch { return; }
+        if (m.type === 'relay.ready') {
+          clearTimeout(timer);
+          ready = true;
+          queue.splice(0).forEach((t) => ws.send(t));
+        } else if (m.type === 'relay.error' || m.type === 'error') {
+          fail(m.message || m.error?.message || 'error');
+        } else if (m.type === 'input_audio_buffer.committed') {
+          phrase(m.item_id);
+        } else if (m.type === 'conversation.item.input_audio_transcription.delta') {
+          phrase(m.item_id).text += m.delta || '';
+          onText(joined());
+        } else if (m.type === 'conversation.item.input_audio_transcription.completed') {
+          Object.assign(phrase(m.item_id), { text: m.transcript || '', done: true });
+          onText(joined());
+          if (allDone()) waiting?.();
+        } else if (m.type === 'conversation.item.input_audio_transcription.failed') {
+          phrase(m.item_id).done = true;
+          if (allDone()) waiting?.();
+        }
+      };
+      ws.onclose = () => { if (!ready || waiting === null) fail('closed'); else waiting?.(); };
+      ws.onerror = () => fail('connection');
+    } catch (err) {
+      fail(err.message);
+    }
+  })();
+
+  // Microphone → PCM16 at 24 kHz, sent around speech only.
+  const proc = audioCtx.createScriptProcessor(2048, 1, 1);
+  const mute = audioCtx.createGain();
+  mute.gain.value = 0;
+  source.connect(proc);
+  proc.connect(mute).connect(audioCtx.destination); // some browsers only run it when connected
+  const ratio = audioCtx.sampleRate / LIVE_RATE;
+  const preRoll = []; // recent quiet frames
+  let preRollMs = 0;
+  let talkingUntil = 0; // keep sending until this time (a pause ends the phrase)
+  let unsentMs = 0; // sound sent since the last end of a phrase
+  proc.onaudioprocess = (e) => {
+    if (failed || !hearing()) return;
+    const input = e.inputBuffer.getChannelData(0);
+    let sum = 0;
+    for (const v of input) sum += v * v;
+    const loud = Math.sqrt(sum / input.length) > SPEECH_LEVEL;
+    const now = Date.now();
+    const frame = toPcm16(input, ratio);
+    const ms = (input.length / audioCtx.sampleRate) * 1000;
+    if (loud) {
+      if (now > talkingUntil) {
+        preRoll.splice(0).forEach((f) => send(append(f)));
+        unsentMs += preRollMs;
+        preRollMs = 0;
+      }
+      talkingUntil = now + PHRASE_GAP;
+    }
+    if (now <= talkingUntil) {
+      send(append(frame));
+      unsentMs += ms;
+    } else {
+      if (unsentMs > 120) { send({ type: 'input_audio_buffer.commit' }); unsentMs = 0; }
+      preRoll.push(frame);
+      preRollMs += ms;
+      while (preRollMs > PRE_ROLL && preRoll.length > 1) { preRoll.shift(); preRollMs -= ms; }
+    }
+  };
+  const stopAudio = () => { try { proc.disconnect(); source.disconnect(proc); } catch { /* gone */ } };
+
+  return {
+    active: () => !failed && (ready || queue.length > 0 || order.length > 0),
+    async finish() {
+      stopAudio();
+      if (failed) return '';
+      if (unsentMs > 120) send({ type: 'input_audio_buffer.commit' });
+      unsentMs = 0;
+      // Wait for the last phrases (at most 5 s), then close.
+      await new Promise((resolve) => {
+        if (order.length && allDone() && !queue.length && ready) { resolve(); return; }
+        const t = setTimeout(resolve, 5000);
+        waiting = () => { clearTimeout(t); resolve(); };
+        // A phrase just sent is only known once it is committed: check again shortly.
+        setTimeout(() => { if (order.length && allDone()) waiting?.(); }, 1500);
+      });
+      const text = failed && !order.length ? '' : joined();
+      try { ws?.close(); } catch { /* gone */ }
+      return text;
+    },
+    close() { stopAudio(); fail('closed by the app'); },
+  };
+}
+
+const append = (pcm) => ({ type: 'input_audio_buffer.append', audio: pcm });
+
+// Float samples at the context's rate → 16-bit PCM at 24 kHz, as base64.
+function toPcm16(input, ratio) {
+  const n = Math.floor(input.length / ratio);
+  const out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const from = Math.floor(i * ratio);
+    const to = Math.max(from + 1, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = from; j < to; j++) sum += input[j];
+    const v = Math.max(-1, Math.min(1, sum / (to - from)));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const bytes = new Uint8Array(out.buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }

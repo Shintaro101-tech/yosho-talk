@@ -117,6 +117,13 @@ async function headers() {
   return { 'X-Passcode': getPasscode() };
 }
 
+// A WebSocket to the relay, and the sign-in for its first message (a browser can't
+// put headers on a WebSocket).
+export const relaySocketUrl = (path) => base().replace(/^http/, 'ws') + path;
+export async function relaySocketAuth() {
+  return CLOUD ? { token: await getToken() } : { passcode: getPasscode() };
+}
+
 export async function relayGet(path) {
   return fetch(`${base()}${path}`, { headers: await headers() });
 }

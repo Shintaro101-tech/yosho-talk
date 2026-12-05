@@ -125,12 +125,13 @@ export default {
         if (account.limits.talk_minutes * 60 - account.usage.talk_seconds < 30) return error(402, '今月のトーク時間を使い切りました。来月1日にリセットされます。', cors, 'TALK_LIMIT');
         // The app reports the talk time itself, a minute at a time (POST /usage/talk).
       } else if (req.method === 'POST' && pathname === '/transcribe') {
-        // Voice input for the question chat or the dictionary: counted with that job.
+        // Voice input for the question chat or the dictionary: counted with that job, once
+        // per recording (the "so far" transcripts while speaking, partial=1, aren't).
         const job = url.searchParams.get('kind') === 'dict' ? 'dict' : 'ask';
         const limit = account.limits[`${job}_calls`];
         if (limit <= 0) return error(402, '招待コードを入力すると、この機能を使えるようになります。', cors, 'PLAN');
         if (account.usage[`${job}_calls`] >= limit) return error(402, `${JOBS[job].limit}。来月1日にリセットされます。`, cors, 'AI_LIMIT');
-        await addUsage(env, account, 0, job);
+        if (!url.searchParams.get('partial')) await addUsage(env, account, 0, job);
       } else if (req.method === 'POST' && pathname === '/responses') {
         const job = jobOf(await req.clone().json().catch(() => ({})));
         const counter = JOBS[job].counts || job;

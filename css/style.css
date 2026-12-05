@@ -876,3 +876,9 @@ body.logged-out .nav, body.logged-out .player-chip { display: none; }
 .lookup-note .dots i:nth-child(3) { animation-delay: .4s; }
 @keyframes bookFlip { 0%, 100% { transform: rotateY(0) translateY(0); } 50% { transform: rotateY(180deg) translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .lookup-note .book-flip, .lookup-note .dots i { animation: none; } }
+.ask-voice { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.ask-voice button { min-width: 36px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer; }
+.ask-voice .ask-mic { font-size: 1.05rem; }
+.ask-voice .ask-mic.on { background: var(--danger); border-color: var(--danger); animation: micPulse 1.2s ease-in-out infinite; }
+@keyframes micPulse { 50% { box-shadow: 0 0 0 6px rgba(180, 35, 24, .25); } }
+@media (prefers-reduced-motion: reduce) { .ask-voice .ask-mic.on { animation: none; } }

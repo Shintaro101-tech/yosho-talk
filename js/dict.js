@@ -10,12 +10,10 @@ import { data, addVocab, getBook, hasVocab } from './store.js';
 import { ensurePasscode } from './api.js';
 import { searchImages, picturesHTML } from './images.js';
 import { responsesJSON } from './live.js';
-import { voiceButtonsHTML, attachVoice } from './voiceinput.js';
+import { voiceButtonHTML, attachVoice } from './voiceinput.js';
 import { bookCover } from './books.js';
 import { openAskBox, closeAskBox } from './askbox.js';
 import { speak, findRecordings } from './speech.js';
-
-const VOICE_LANG_KEY = 'yoshotalk:dictVoiceLang';
 
 const CACHE_KEY = 'yoshotalk:dict';
 const CACHE_MAX = 40;
@@ -119,7 +117,7 @@ export function renderDict(el, [param]) {
     <form class="dict-search card">
       <div class="search-row">
         <input type="search" name="q" placeholder="例: serendipity / give in / 諦める" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="調べる単語">
-        ${voiceButtonsHTML(VOICE_LANG_KEY, 'en-US')}
+        ${voiceButtonHTML()}
         <button class="btn btn-primary">調べる</button>
       </div>
       <details class="dict-ctx">
@@ -320,13 +318,12 @@ export function renderDict(el, [param]) {
     }));
   }
 
-  // Voice input: one word or phrase, in English unless switched to 日 (for 諦める etc.).
+  // Voice input: one word or phrase, English or Japanese (諦める etc.).
   const { stop: stopVoice } = attachVoice(form, form.q, {
-    langKey: VOICE_LANG_KEY,
-    defaultLang: 'en-US',
+    kind: 'dict',
     append: false,
-    continuous: false,
-    onDenied: () => toast('マイクが使えませんでした。ブラウザ（または iPhone の設定）で、マイクと音声認識を許可してください。', 'error'),
+    oneLine: true,
+    onError: (message) => toast(message, 'error'),
   });
   form.onsubmit = (ev) => {
     ev.preventDefault();
@@ -344,7 +341,7 @@ export function renderDict(el, [param]) {
   });
   if (param) lookUp(param);
   else setTimeout(() => form.q.focus(), 50);
-  return closeAskBox;
+  return () => { stopVoice(); closeAskBox(); };
 }
 
 // The device's most natural voice, in the chosen accent (see speech.js).

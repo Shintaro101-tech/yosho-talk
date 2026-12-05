@@ -1,64 +1,81 @@
-// Voice input for a text field: 🎤 turns speech into text with the browser's own speech
-// recognition (free), and 日 / EN picks the language it listens for (remembered per
-// place). The text lands in the field, to check before sending.
+// Voice input for a text field: 🎤 records, and pressing it again (or a minute passing)
+// sends the recording through the relay to OpenAI's speech-to-text, which tells
+// Japanese from English by itself. The text lands in the field, to check before sending.
 
 import { $ } from './util.js';
+import { relayPost, ensurePasscode } from './api.js';
 
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-export const canListen = Boolean(Recognition);
+export const canListen = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const MAX_SECONDS = 60;
 
-const getLang = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch { return fallback; } };
-const setLang = (key, lang) => { try { localStorage.setItem(key, lang); } catch { /* not kept */ } };
-const langLabel = (lang) => (lang === 'en-US' ? 'EN' : '日');
-
-// The two buttons, or '' where the browser can't listen.
-export function voiceButtonsHTML(langKey, defaultLang = 'ja-JP') {
-  if (!canListen) return '';
-  return `<span class="voice-btns">
-    <button type="button" class="voice-lang" aria-label="音声入力の言語">${langLabel(getLang(langKey, defaultLang))}</button>
-    <button type="button" class="voice-mic" aria-label="音声で入力" aria-pressed="false">🎤</button>
-  </span>`;
+// The button, or '' where the browser can't record.
+export function voiceButtonHTML() {
+  return canListen ? '<button type="button" class="voice-mic" aria-label="話して入力（日本語・英語）" aria-pressed="false">🎤</button>' : '';
 }
 
-// Wires the buttons inside root to field. append: add to what is already typed (else
-// replace it); continuous: keep listening until 🎤 is pressed again.
-// onDenied: called when the microphone or speech recognition isn't allowed.
-export function attachVoice(root, field, { langKey, defaultLang = 'ja-JP', append = true, continuous = true, onDenied } = {}) {
+// Wires the 🎤 inside root to field. kind: 'ask' | 'dict' (whose monthly count it uses).
+// append: add to what is already typed (else replace it); oneLine: drop the full stop
+// at the end (a word to look up). onError(message): when recording or the text fails.
+export function attachVoice(root, field, { kind = 'ask', append = true, oneLine = false, onError } = {}) {
   const mic = $('.voice-mic', root);
-  const langBtn = $('.voice-lang', root);
-  let rec = null;
-  const stop = () => rec?.stop();
-  if (!mic) return { stop };
+  let recorder = null;
+  let stream = null;
+  let timer = 0;
+  let cancelled = false;
+  const stop = () => { if (recorder?.state === 'recording') recorder.stop(); };
+  const cancel = () => { cancelled = true; stop(); };
+  if (!mic) return { stop: cancel };
 
-  langBtn.onclick = () => {
-    stop();
-    const next = getLang(langKey, defaultLang) === 'en-US' ? 'ja-JP' : 'en-US';
-    setLang(langKey, next);
-    langBtn.textContent = langLabel(next);
+  const show = (state) => {
+    mic.classList.toggle('on', state === 'rec');
+    mic.classList.toggle('busy', state === 'busy');
+    mic.disabled = state === 'busy';
+    mic.setAttribute('aria-pressed', String(state === 'rec'));
+    mic.textContent = state === 'busy' ? '⏳' : '🎤';
   };
-  mic.onclick = () => {
-    if (rec) { stop(); return; }
-    rec = new Recognition();
-    rec.lang = getLang(langKey, defaultLang);
-    rec.interimResults = true;
-    rec.continuous = continuous;
-    const before = append && field.value ? `${field.value.trimEnd()} ` : '';
-    rec.onresult = (e) => {
-      field.value = before + [...e.results].map((r) => r[0].transcript).join('');
-      field.dispatchEvent(new Event('input'));
-    };
-    rec.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') onDenied?.();
-    };
-    rec.onend = () => {
-      rec = null;
-      mic.classList.remove('on');
-      mic.setAttribute('aria-pressed', 'false');
+
+  mic.onclick = async () => {
+    if (recorder) { stop(); return; }
+    if (!(await ensurePasscode())) return;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      onError?.('マイクが使えませんでした。ブラウザ（または iPhone の設定）でマイクを許可してください。');
+      return;
+    }
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const chunks = [];
+    cancelled = false;
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      stream?.getTracks().forEach((t) => t.stop());
+      stream = null;
+      clearTimeout(timer);
+      const mime = (recorder.mimeType || type || 'audio/mp4').split(';')[0];
+      recorder = null;
+      const blob = new Blob(chunks, { type: mime });
+      if (cancelled || blob.size < 1000) { show('idle'); return; } // closed, or a tap without speech
+      show('busy');
+      try {
+        const res = await relayPost(`/transcribe?kind=${kind}`, blob);
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j.error?.message || `HTTP ${res.status}`);
+        let text = String(j.text || '').trim();
+        if (oneLine) text = text.replace(/[。．.!?！？]+$/, '');
+        if (text) {
+          field.value = (append && field.value.trim() ? `${field.value.trimEnd()} ` : '') + text;
+          field.dispatchEvent(new Event('input'));
+        }
+      } catch (err) {
+        onError?.(`音声を文字にできませんでした：${err.message}`);
+      }
+      show('idle');
       field.focus();
     };
-    rec.start();
-    mic.classList.add('on');
-    mic.setAttribute('aria-pressed', 'true');
+    recorder.start();
+    show('rec');
+    timer = setTimeout(stop, MAX_SECONDS * 1000);
   };
-  return { stop };
+  return { stop: cancel };
 }

@@ -22,10 +22,11 @@
 // Secrets (wrangler secret put): OPENAI_API_KEY, PASSCODE, PIXABAY_KEY (optional),
 //   SUPABASE_SERVICE_KEY, INVITE_CODE (accounts)
 // Vars (wrangler.toml): ALLOWED_ORIGINS, BACKEND_MODEL, LIGHT_MODEL, SUPABASE_URL,
-//   IMAGE_MODEL, IMAGE_QUALITY
+//   IMAGE_MODEL, IMAGE_QUALITY, TRANSCRIBE_MODEL (voice input; default gpt-transcribe)
 
 const OPENAI = 'https://api.openai.com/v1';
 const MAX_BODY = 200_000;
+const MAX_AUDIO = 2_000_000; // about a minute of speech
 
 // The jobs the app sends to /responses. Each has its own monthly limit (plans table) and
 // model: feedback after a talk uses the main model, the short jobs the cheaper one.
@@ -123,6 +124,13 @@ export default {
         if (account.limits.talk_minutes <= 0) return error(402, '招待コードを入力すると、トークを使えるようになります。', cors, 'PLAN');
         if (account.limits.talk_minutes * 60 - account.usage.talk_seconds < 30) return error(402, '今月のトーク時間を使い切りました。来月1日にリセットされます。', cors, 'TALK_LIMIT');
         // The app reports the talk time itself, a minute at a time (POST /usage/talk).
+      } else if (req.method === 'POST' && pathname === '/transcribe') {
+        // Voice input for the question chat or the dictionary: counted with that job.
+        const job = url.searchParams.get('kind') === 'dict' ? 'dict' : 'ask';
+        const limit = account.limits[`${job}_calls`];
+        if (limit <= 0) return error(402, '招待コードを入力すると、この機能を使えるようになります。', cors, 'PLAN');
+        if (account.usage[`${job}_calls`] >= limit) return error(402, `${JOBS[job].limit}。来月1日にリセットされます。`, cors, 'AI_LIMIT');
+        await addUsage(env, account, 0, job);
       } else if (req.method === 'POST' && pathname === '/responses') {
         const job = jobOf(await req.clone().json().catch(() => ({})));
         const counter = JOBS[job].counts || job;
@@ -172,6 +180,31 @@ export default {
       // Only what the app shows: the picture, its Pixabay page and who made it.
       const images = hits.map((h) => ({ src: h.webformatURL, page: h.pageURL, user: h.user, tags: h.tags }));
       return json({ images }, 200, cors);
+    }
+
+    // Speech → text (voice input), Japanese or English, told apart by the model.
+    if (req.method === 'POST' && pathname === '/transcribe') {
+      const type = (req.headers.get('Content-Type') || '').split(';')[0].trim();
+      if (!/^audio\/(webm|mp4|m4a|x-m4a|mpeg|ogg|wav|aac)$/.test(type)) return error(415, 'Send the recording as audio.', cors);
+      const audio = await req.arrayBuffer();
+      if (audio.byteLength < 200) return error(400, 'The recording is empty.', cors);
+      if (audio.byteLength > MAX_AUDIO) return error(413, '録音が長すぎます（1分まで）。', cors);
+      const ext = { webm: 'webm', ogg: 'ogg', wav: 'wav', mpeg: 'mp3' }[type.split('/')[1]] || 'm4a';
+      const form = new FormData();
+      form.append('file', new Blob([audio], { type }), `voice.${ext}`);
+      form.append('model', env.TRANSCRIBE_MODEL || 'gpt-transcribe');
+      form.append('languages[]', 'ja');
+      form.append('languages[]', 'en');
+      form.append('prompt', 'A Japanese learner of English asking about English words, phrases and books. They may speak Japanese, English, or Japanese with English words mixed in; write English words in English letters.');
+      const upstream = await fetch(`${OPENAI}/audio/transcriptions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+        body: form,
+      });
+      if (upstream.status === 401) return error(502, 'OpenAI rejected the API key. Check OPENAI_API_KEY on the relay.', cors);
+      const j = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) return error(502, j.error?.message || `OpenAI returned ${upstream.status}.`, cors);
+      return json({ text: String(j.text || '').trim() }, 200, cors);
     }
 
     if (req.method === 'POST' && (pathname === '/live/sessions' || pathname === '/responses' || pathname === '/voices')) {

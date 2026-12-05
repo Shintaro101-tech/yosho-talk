@@ -6,11 +6,9 @@ import { $, esc } from './util.js';
 import { ensurePasscode } from './api.js';
 import { responsesText } from './live.js';
 import { canUseAI } from './cloud.js';
-import { voiceButtonsHTML, attachVoice } from './voiceinput.js';
+import { voiceButtonHTML, attachVoice } from './voiceinput.js';
 
 let current = null;
-
-const VOICE_LANG_KEY = 'yoshotalk:askVoiceLang';
 
 // phrases: feedback phrases [{ polished, key_phrase, meaning_ja, why_ja, you_said }]
 // words: [{ term, meaning, example }] (or a function returning them, read when asking)
@@ -43,7 +41,7 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
       </div>
       <form class="ask-form">
         <textarea name="q" rows="1" placeholder="例：${esc(suggestions[0] || 'この表現')} のニュアンスは？" aria-label="質問"></textarea>
-        ${voiceButtonsHTML(VOICE_LANG_KEY)}
+        ${voiceButtonHTML()}
         <button class="btn btn-primary btn-sm" aria-label="送信">送信</button>
       </form>
     </section>`;
@@ -72,8 +70,8 @@ export function openAskBox({ phrases = [], words = [], level, bookTitle, source 
 
   // Voice input: the text lands in the box, sent with 送信 so it can be fixed first.
   const { stop: stopVoice } = attachVoice(root, ta, {
-    langKey: VOICE_LANG_KEY,
-    onDenied: () => add('ai', 'マイクが使えませんでした。ブラウザ（または iPhone の設定）で、マイクと音声認識を許可してください。').classList.add('ask-error'),
+    kind: 'ask',
+    onError: (message) => add('ai', esc(message)).classList.add('ask-error'),
   });
 
   const add = (role, html) => {

@@ -123,10 +123,12 @@ export async function relayGet(path) {
 
 // POST JSON to the relay. Re-asks the passcode once if it was rejected.
 export async function relayPost(path, body) {
+  // body: an object (sent as JSON) or a Blob (sent as it is, e.g. a voice recording).
+  const raw = body instanceof Blob;
   const send = async () => fetch(`${base()}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(await headers()) },
-    body: JSON.stringify(body),
+    headers: { 'Content-Type': raw ? body.type : 'application/json', ...(await headers()) },
+    body: raw ? body : JSON.stringify(body),
   });
   let res;
   try {

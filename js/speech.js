@@ -4,7 +4,7 @@
 // chosen in Settings).
 
 import { data, save } from './store.js';
-import { toast } from './util.js';
+import { toast, esc } from './util.js';
 
 // Joke and novelty voices (macOS and iOS ship many) are never picked automatically.
 const NOVELTY = /Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Hysterical|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Fred|Junior|Ralph|Kathy|Princess|Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley/i;
@@ -135,12 +135,13 @@ export function playRecording(url, fallback) {
 }
 let voiceUnlocked = false;
 
-// Recordings by accent ({ us, uk, au }: mp3 URLs) for a word, remembered here so a word
-// is looked up once ({} when it has none).
-const REC_KEY = 'yoshotalk:rec2';
-localStorage.removeItem('yoshotalk:rec'); // addresses at dictionaryapi.dev, which no longer work
+// Recordings by accent ({ us, uk, au }) for a word, remembered here so a word is looked
+// up once ({} when it has none). Each is { src: mp3 URL, page, by, lic, licUrl }: most are
+// under Creative Commons licences that ask for the author and licence to be shown.
+const REC_KEY = 'yoshotalk:rec3';
+['yoshotalk:rec', 'yoshotalk:rec2'].forEach((k) => localStorage.removeItem(k)); // older forms
 const REC_MAX = 400;
-const COMMONS = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=videoinfo&viprop=derivatives&titles=';
+const COMMONS = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=videoinfo&viprop=derivatives|url|extmetadata&viextmetadatafilter=Artist|Attribution|LicenseShortName|LicenseUrl&titles=';
 const ACCENTS = ['us', 'uk', 'au'];
 const BATCH = 16; // words per request (Commons takes 50 file names)
 const isWord = (t) => /^[a-z][a-z'-]*$/i.test(t);
@@ -148,8 +149,29 @@ function savedRecordings() {
   try { return JSON.parse(localStorage.getItem(REC_KEY)) || {}; } catch { return {}; }
 }
 
+// A Commons file → a recording with its credit (null without an mp3 or a known licence).
+function recording(page) {
+  const v = page.videoinfo?.[0];
+  const src = v?.derivatives?.find((d) => /\.mp3$/.test(d.src))?.src;
+  const meta = (k) => plain(v.extmetadata?.[k]?.value);
+  if (!src || !meta('LicenseShortName')) return null;
+  const by = (meta('Attribution') || meta('Artist')).replace(/^No machine-readable author provided\.\s*(.+?) assumed.*$/, '$1');
+  const licUrl = meta('LicenseUrl');
+  return { src, page: v.descriptionurl, by: by.slice(0, 80) || '作者不明', lic: meta('LicenseShortName'), licUrl: /^https?:/.test(licUrl) ? licUrl : '' };
+}
+// Commons gives names as HTML: the text only.
+const plain = (html) => (html ? new DOMParser().parseFromString(html, 'text/html').body.textContent.replace(/\s+/g, ' ').trim() : '');
+
+// The credit line for recordings: [[label, recording]], e.g. [['米', rec]].
+export function creditHTML(list) {
+  const used = list.filter(([, r]) => r);
+  if (!used.length) return '';
+  const link = (href, text) => (href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text));
+  return `発音の録音：${used.map(([label, r]) => `${label ? `${esc(label)} ` : ''}${link(r.page, r.by)}（${link(r.licUrl, r.lic)}）`).join('、')} / Wikimedia Commons`;
+}
+
 // Looks words up on Commons ("File:En-us-run.ogg") and remembers what is there.
-// Returns { word: { us, uk, au } }, or {} when it can't be reached (tried again later).
+// Resolves to { word: { us, uk, au } }, or {} when it can't be reached (tried again later).
 async function lookUpRecordings(words) {
   const found = {};
   try {
@@ -158,15 +180,14 @@ async function lookUpRecordings(words) {
     if (!res.ok) return {};
     const { query } = await res.json();
     if (!query) return {};
-    const byTitle = Object.fromEntries((query.pages || []).map((p) => [p.title,
-      p.videoinfo?.[0]?.derivatives?.find((d) => /\.mp3$/.test(d.src))?.src]));
+    const byTitle = Object.fromEntries((query.pages || []).map((p) => [p.title, recording(p)]));
     const moved = Object.fromEntries((query.redirects || []).map((r) => [r.from, r.to]));
     for (const w of words) {
       found[w] = {};
       for (const a of ACCENTS) {
         const title = `File:En-${a}-${w}.ogg`;
-        const src = byTitle[moved[title] || title];
-        if (src) found[w][a] = src;
+        const rec = byTitle[moved[title] || title];
+        if (rec) found[w][a] = rec;
       }
     }
   } catch { return {}; }
@@ -197,13 +218,15 @@ export async function prefetchRecordings(terms) {
 
 // A word or phrase: a real speaker's recording when it is a single word that has one,
 // otherwise the device's voice (and the recording is looked up for next time).
+// Returns the recording played, if any: its credit has to be shown (creditHTML).
 export function speakTerm(term) {
   const t = String(term || '').trim();
   if (isWord(t)) {
     const rec = savedRecordings()[t.toLowerCase()];
-    const url = rec && (rec.us || rec.uk || rec.au);
-    if (url) { playRecording(url, () => speak(t)); return; }
+    const best = rec && (rec.us || rec.uk || rec.au);
+    if (best) { playRecording(best.src, () => speak(t)); return best; }
     if (!rec) findRecordings(t);
   }
   speak(t);
+  return null;
 }

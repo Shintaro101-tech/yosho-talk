@@ -1,5 +1,5 @@
 import { $, $$, esc, openDialog, toast } from './util.js';
-import { speakTerm, prefetchRecordings } from './speech.js';
+import { speakTerm, prefetchRecordings, creditHTML } from './speech.js';
 import { data, save, addVocab, updateVocab, deleteVocab, getBook } from './store.js';
 import { relayReady } from './api.js';
 import { responsesJSON } from './live.js';
@@ -51,7 +51,13 @@ export function renderWords(el) {
       n.setSelectionRange(n.value.length, n.value.length);
     };
     $('#bf', el).onchange = (e) => { bookFilter = e.target.value; draw(); };
-    $$('[data-speak]', el).forEach((b) => (b.onclick = () => speakTerm(b.dataset.speak)));
+    $$('[data-speak]', el).forEach((b) => (b.onclick = () => {
+      const rec = speakTerm(b.dataset.speak);
+      if (!rec) return;
+      const credit = $('.rec-credit', b.closest('.word')); // who recorded it, once it is heard
+      credit.innerHTML = creditHTML([['', rec]]);
+      credit.hidden = false;
+    }));
     prefetchRecordings(list.map((v) => v.term));
     $$('[data-pics]', el).forEach((b) => (b.onclick = () => togglePictures(b.closest('.word'))));
     $$('[data-practice]', el).forEach((b) => (b.onclick = () => practiseWord(data.vocab.find((v) => v.id === b.dataset.practice))));
@@ -82,6 +88,7 @@ function wordRow(v) {
           <button class="icon-btn" data-del="${v.id}" aria-label="削除">🗑️</button>
         </span>
       </div>
+      <small class="rec-credit" hidden></small>
       <div class="word-pics dict-pics" hidden></div>
       <p class="meaning">${esc(v.meaning)}</p>
       ${v.example ? `<p class="example">${esc(v.example)} <button class="icon-btn sm" data-speak="${esc(v.example)}" aria-label="例文を聞く">🔊</button></p>` : ''}

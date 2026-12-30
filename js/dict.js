@@ -13,7 +13,7 @@ import { responsesJSON } from './live.js';
 import { voiceButtonHTML, attachVoice } from './voiceinput.js';
 import { bookCover } from './books.js';
 import { openAskBox, closeAskBox } from './askbox.js';
-import { speak, findRecordings, playRecording } from './speech.js';
+import { speak, findRecordings, playRecording, creditHTML } from './speech.js';
 
 const CACHE_KEY = 'yoshotalk:dict';
 const RECENT_MAX = 10; // look-ups kept (older ones are deleted by themselves)
@@ -108,7 +108,7 @@ const keyOf = (q) => q.trim().toLowerCase().replace(/\s+/g, ' ');
 export function renderDict(el, [param]) {
   const cache = loadCache();
   let entry = null;
-  let audio = {}; // { us, uk, au }: recording URLs
+  let audio = {}; // { us, uk, au }: recordings (see speech.js)
   let images = []; // [{ src, page, user }] from Pixabay
   let busy = false;
   if (!bookPicked) bookChoice = data.books.find((b) => b.status === 'reading')?.id || '';
@@ -308,18 +308,20 @@ export function renderDict(el, [param]) {
   function drawAudioButtons() {
     const box = $('#dictPron', out);
     if (!box || !entry?.found) return;
+    const uk = audio.uk || audio.au;
     const row = (accent, label, ipa) => `
       <span class="dict-ipa">
         <button class="btn btn-sm dict-play" data-play="${accent}" aria-label="${label}の発音を聞く">🔊 ${label}</button>
         <span class="ipa">${esc(ipa)}</span>
       </span>`;
     box.innerHTML = row('us', '米', entry.ipa_us) + row('uk', '英', entry.ipa_uk)
-      + `<button class="btn btn-sm btn-ghost dict-slow" data-play="slow" aria-label="ゆっくり聞く">🐢 ゆっくり</button>`;
+      + `<button class="btn btn-sm btn-ghost dict-slow" data-play="slow" aria-label="ゆっくり聞く">🐢 ゆっくり</button>`
+      + (audio.us || uk ? `<small class="rec-credit">${creditHTML([['米', audio.us], ['英', uk]])}</small>` : '');
     $$('[data-play]', box).forEach((b) => (b.onclick = () => {
       const a = b.dataset.play;
       if (a === 'slow') return say(entry.headword, 'us', 0.6);
-      const rec = audio[a] || (a === 'uk' ? audio.au : null);
-      if (rec) playRecording(rec, () => say(entry.headword, a));
+      const rec = a === 'uk' ? uk : audio.us;
+      if (rec) playRecording(rec.src, () => say(entry.headword, a));
       else say(entry.headword, a);
     }));
   }

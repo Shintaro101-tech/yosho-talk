@@ -2,7 +2,7 @@
 // learner's-dictionary entry in Japanese, with US/UK pronunciation symbols and audio,
 // and add it to the word book in one tap.
 // The entry is written by the backend model through the relay; real recordings of the
-// pronunciation come from Free Dictionary API (Wiktionary), else the browser's voice.
+// pronunciation come from Wikimedia Commons (Wiktionary's), else the browser's voice.
 // Each entry has emoji, and photos from Pixabay (searched by the relay) when it's set up.
 
 import { $, $$, esc, toast } from './util.js';
@@ -13,10 +13,10 @@ import { responsesJSON } from './live.js';
 import { voiceButtonHTML, attachVoice } from './voiceinput.js';
 import { bookCover } from './books.js';
 import { openAskBox, closeAskBox } from './askbox.js';
-import { speak, findRecordings } from './speech.js';
+import { speak, findRecordings, playRecording } from './speech.js';
 
 const CACHE_KEY = 'yoshotalk:dict';
-const CACHE_MAX = 40;
+const RECENT_MAX = 10; // look-ups kept (older ones are deleted by themselves)
 let bookChoice = ''; // the book new words are tagged with
 let bookPicked = false; // chosen by the learner (kept while the app is open)
 
@@ -90,10 +90,16 @@ Given an English word or phrase (phrasal verbs and idioms too), write its entry:
 - If the query is Japanese, or not English, or too misspelled to tell: found false, empty entry fields, and candidates = up to 5 English words or phrases it may mean, each with meaning_ja. Otherwise candidates = [].`;
 
 function loadCache() {
-  try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || { recent: [], entries: {} }; } catch { return { recent: [], entries: {} }; }
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem(CACHE_KEY)); } catch { /* start afresh */ }
+  c ||= { recent: [], entries: {} };
+  if (c.recent.length > RECENT_MAX) saveCache(c); // a longer list from before the limit
+  return c;
 }
 function saveCache(c) {
-  c.recent = c.recent.slice(0, CACHE_MAX);
+  // The latest found words count; ones not found aren't shown, so they don't use a place.
+  let n = 0;
+  c.recent = c.recent.slice(0, RECENT_MAX * 2).filter((k) => !c.entries[k]?.found || ++n <= RECENT_MAX);
   for (const k of Object.keys(c.entries)) if (!c.recent.includes(k)) delete c.entries[k];
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); } catch { /* full: entries just aren't kept */ }
 }
@@ -313,7 +319,7 @@ export function renderDict(el, [param]) {
       const a = b.dataset.play;
       if (a === 'slow') return say(entry.headword, 'us', 0.6);
       const rec = audio[a] || (a === 'uk' ? audio.au : null);
-      if (rec) new Audio(rec).play().catch(() => say(entry.headword, a));
+      if (rec) playRecording(rec, () => say(entry.headword, a));
       else say(entry.headword, a);
     }));
   }

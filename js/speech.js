@@ -1,5 +1,5 @@
 // Reading English aloud, free of charge: recordings of real speakers for single words
-// (Free Dictionary API / Wiktionary), otherwise the device's own voice. Devices carry
+// (Wikimedia Commons, the ones Wiktionary uses), otherwise the device's own voice. Devices carry
 // voices of very different quality, so the most natural one is picked (or the one
 // chosen in Settings).
 
@@ -54,60 +54,144 @@ export function setVoice(voiceURI) {
   save();
 }
 
+let utterance = null; // kept: some browsers drop a speech whose object is garbage-collected
+let speakTimer = 0;
+
+let hushedAt = 0; // when the voice was last cut off
+function hush() {
+  speechSynthesis.cancel();
+  hushedAt = Date.now();
+}
+
+function stopSound() {
+  clearTimeout(speakTimer);
+  utterance = null;
+  playing++;
+  player?.pause();
+}
+
 // Reads text with the device's voice. accent: 'us' | 'uk' | undefined (any English).
 export function speak(text, { accent, rate = 0.95 } = {}) {
   if (!text) return;
   if (!('speechSynthesis' in window)) { toast('この端末では音声を再生できません'); return; }
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  const v = pickVoice(accent);
-  if (v) { u.voice = v; u.lang = v.lang; } else u.lang = accent === 'uk' ? 'en-GB' : 'en-US';
-  u.rate = rate;
-  speechSynthesis.speak(u);
+  stopSound();
+  // Speaking right after cancel() is silently dropped by some browsers: wait a moment
+  // then (only then: the first sound on a phone has to start right in the tap).
+  if (speechSynthesis.speaking || speechSynthesis.pending) hush();
+  const go = () => utter(text, pickVoice(accent), accent, rate);
+  if (Date.now() - hushedAt < 80) speakTimer = setTimeout(go, 80);
+  else go();
 }
 
-// Recordings by accent ({ us, uk, au }: mp3 URLs) for a single word, remembered here
-// so a word is looked up once ({} when it has none).
-const REC_KEY = 'yoshotalk:rec';
+function utter(text, voice, accent, rate, retry = true) {
+  const u = new SpeechSynthesisUtterance(text);
+  if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+  u.rate = rate;
+  // A voice that comes over the network may fail or never start: use one on the device.
+  const again = () => {
+    if (!retry || utterance !== u) return;
+    retry = false;
+    hush();
+    const local = englishVoices().filter((v) => v.localService && v !== voice);
+    const other = local.find((v) => lang(v) === lang(u)) || local[0] || null;
+    speakTimer = setTimeout(() => utter(text, other, accent, rate, false), 80);
+  };
+  // (utterance is another one by now if something else was asked for meanwhile)
+  u.onstart = () => { if (utterance === u) clearTimeout(speakTimer); };
+  u.onerror = (e) => { if (utterance === u && !['canceled', 'interrupted'].includes(e.error)) { clearTimeout(speakTimer); again(); } };
+  utterance = u;
+  speechSynthesis.resume(); // it may have been left paused (the app was in the background)
+  speechSynthesis.speak(u);
+  if (retry && voice && !voice.localService) speakTimer = setTimeout(again, 2500);
+}
+
+// Plays a recording; if it can't be played (or is too slow), fallback() speaks instead.
+// Call it right in the tap.
+let player = null;
+let playing = 0;
+export function playRecording(url, fallback) {
+  stopSound();
+  const id = playing;
+  if ('speechSynthesis' in window) {
+    if (speechSynthesis.speaking || speechSynthesis.pending) hush();
+    // iPhone only lets the device's voice speak later if it was first used in a tap.
+    if (!voiceUnlocked) {
+      const silent = new SpeechSynthesisUtterance(' ');
+      silent.volume = 0;
+      speechSynthesis.speak(silent);
+      voiceUnlocked = true;
+    }
+  }
+  player ||= new Audio();
+  const giveUp = () => {
+    if (id !== playing) return; // another sound was asked for meanwhile
+    clearTimeout(timer);
+    fallback();
+  };
+  const timer = setTimeout(giveUp, 3000);
+  player.onplaying = () => clearTimeout(timer);
+  player.src = url;
+  player.play().catch(giveUp);
+}
+let voiceUnlocked = false;
+
+// Recordings by accent ({ us, uk, au }: mp3 URLs) for a word, remembered here so a word
+// is looked up once ({} when it has none).
+const REC_KEY = 'yoshotalk:rec2';
+localStorage.removeItem('yoshotalk:rec'); // addresses at dictionaryapi.dev, which no longer work
 const REC_MAX = 400;
+const COMMONS = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&origin=*&redirects=1&prop=videoinfo&viprop=derivatives&titles=';
+const ACCENTS = ['us', 'uk', 'au'];
+const BATCH = 16; // words per request (Commons takes 50 file names)
 const isWord = (t) => /^[a-z][a-z'-]*$/i.test(t);
 function savedRecordings() {
   try { return JSON.parse(localStorage.getItem(REC_KEY)) || {}; } catch { return {}; }
 }
-export async function findRecordings(word) {
-  const key = word.trim().toLowerCase();
-  const saved = savedRecordings();
-  if (saved[key]) return saved[key];
+
+// Looks words up on Commons ("File:En-us-run.ogg") and remembers what is there.
+// Returns { word: { us, uk, au } }, or {} when it can't be reached (tried again later).
+async function lookUpRecordings(words) {
   const found = {};
   try {
-    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(key)}`);
-    if (res.ok) {
-      for (const e of await res.json()) {
-        for (const p of e.phonetics || []) {
-          const m = (p.audio || '').match(/-(us|uk|au)\.mp3$/);
-          if (m && !found[m[1]]) found[m[1]] = p.audio;
-        }
+    const titles = words.flatMap((w) => ACCENTS.map((a) => `File:En-${a}-${w}.ogg`));
+    const res = await fetch(COMMONS + encodeURIComponent(titles.join('|')));
+    if (!res.ok) return {};
+    const { query } = await res.json();
+    if (!query) return {};
+    const byTitle = Object.fromEntries((query.pages || []).map((p) => [p.title,
+      p.videoinfo?.[0]?.derivatives?.find((d) => /\.mp3$/.test(d.src))?.src]));
+    const moved = Object.fromEntries((query.redirects || []).map((r) => [r.from, r.to]));
+    for (const w of words) {
+      found[w] = {};
+      for (const a of ACCENTS) {
+        const title = `File:En-${a}-${w}.ogg`;
+        const src = byTitle[moved[title] || title];
+        if (src) found[w][a] = src;
       }
-    } else if (res.status !== 404) return {}; // try again another time
+    }
   } catch { return {}; }
-  const now = savedRecordings();
-  now[key] = found;
+  const now = { ...savedRecordings(), ...found };
   const keys = Object.keys(now);
   for (const k of keys.slice(0, Math.max(0, keys.length - REC_MAX))) delete now[k];
   try { localStorage.setItem(REC_KEY, JSON.stringify(now)); } catch { /* full */ }
   return found;
 }
 
-// Looks up recordings ahead of time (one at a time, in the background), so that a tap
-// can play one at once: phones only allow sound that starts right in the tap.
+export async function findRecordings(term) {
+  const key = term.trim().toLowerCase();
+  if (!isWord(key)) return {};
+  return savedRecordings()[key] || (await lookUpRecordings([key]))[key] || {};
+}
+
+// Looks up recordings ahead of time (in the background), so that a tap can play one at
+// once: phones only allow sound that starts right in the tap.
 let fetching = false;
 export async function prefetchRecordings(terms) {
   if (fetching) return;
   fetching = true;
   const saved = savedRecordings();
-  for (const t of terms.map((x) => String(x || '').trim().toLowerCase()).filter((x) => isWord(x) && !saved[x]).slice(0, 40)) {
-    await findRecordings(t);
-  }
+  const todo = [...new Set(terms.map((x) => String(x || '').trim().toLowerCase()))].filter((x) => isWord(x) && !saved[x]).slice(0, BATCH * 5);
+  while (todo.length) await lookUpRecordings(todo.splice(0, BATCH));
   fetching = false;
 }
 
@@ -118,10 +202,7 @@ export function speakTerm(term) {
   if (isWord(t)) {
     const rec = savedRecordings()[t.toLowerCase()];
     const url = rec && (rec.us || rec.uk || rec.au);
-    if (url) {
-      new Audio(url).play().catch(() => speak(t));
-      return;
-    }
+    if (url) { playRecording(url, () => speak(t)); return; }
     if (!rec) findRecordings(t);
   }
   speak(t);

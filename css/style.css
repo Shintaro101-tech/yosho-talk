@@ -910,6 +910,7 @@ body.logged-out .nav, body.logged-out .player-chip { display: none; }
 .recap-link b { display: block; line-height: 1.35; }
 .recap-link small { opacity: .85; }
 .recap-link > i { margin-left: auto; font-style: normal; color: #F6C21C; font-weight: 800; white-space: nowrap; }
+.recap-back { margin-bottom: 14px; }
 .recap-setup { margin-bottom: 16px; }
 .recap-periods { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
 .recap-sum { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 1.05rem; }
@@ -1029,6 +1030,18 @@ body.rc-lock { overflow: hidden; }
 .rc-picture { min-height: 0; max-width: 100%; max-height: 66cqh; aspect-ratio: 4 / 5; border-radius: calc(3 * var(--u)); box-shadow: 0 calc(3 * var(--u)) calc(10 * var(--u)) rgba(0, 0, 0, .5); }
 .rc-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .rc-actions .btn-primary { flex: 1 0 100%; justify-content: center; background: #F6C21C; color: #063C4F; }
+
+/* making the video file */
+.rc-maker { padding: 16px; overflow-y: auto; }
+.rc-maker .card { width: min(100%, 420px); margin: auto; color: var(--text); }
+.rc-maker h2 { margin-top: 0; }
+.rc-maker progress { width: 100%; height: 12px; accent-color: var(--accent); }
+.rc-maker video { display: block; max-width: 100%; height: min(60vh, 620px); aspect-ratio: 9 / 16; margin: 0 auto 14px; border-radius: 14px; background: #021E28; }
+.rc-pct { margin: 4px 0; text-align: center; font-weight: 700; }
+.rc-plain { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.rc-plain input { width: auto; }
+.rc-failed { color: #B3261E; font-weight: 700; }
+.rc-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 
 /* Wide screens (computer, a tablet or phone on its side) */
 .rc-bg-shelf { --wide: 100cqw; }

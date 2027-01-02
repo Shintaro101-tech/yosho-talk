@@ -48,7 +48,7 @@ js/avatars.js   アバター（画像・声）
 js/avatar-check.js 声の選択・表示の確認
 js/words.js     単語帳
 js/history.js   トーク履歴
-js/recap.js     振り返りムービー（recapmusic.js = 音楽、recappicture.js = 保存用の画像）
+js/recap.js     振り返りムービー（recapmusic.js = 音楽、recappicture.js = 保存用の画像、recapvideo.js = 動画ファイル、mp4.js = MP4/MOV の組み立て）
 js/settings.js  設定
 worker/         Cloudflare Worker（中継サーバー）
 ```

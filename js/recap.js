@@ -56,6 +56,7 @@ export function renderRecap(el, [param]) {
     const d = collect(chosen);
     const undated = finished().filter((b) => !b.finishDate);
     el.innerHTML = `
+      <a class="btn recap-back" href="#/books">← 本棚に戻る</a>
       <section class="hero">
         <div>
           <h1>Reading Recap</h1>
@@ -71,7 +72,7 @@ export function renderRecap(el, [param]) {
         ${hasAny(d) ? `
         <p class="recap-sum"><span>📚 <strong>${d.books.length}</strong> 冊</span><span>🎙️ トーク <strong>${d.talks.length}</strong> 回</span><span>🗂️ 単語 <strong>${d.words.length}</strong></span></p>
         ${d.books.length ? `<div class="recap-strip">${d.books.map((b) => `<span data-cover-of="${b.id}">${coverHTML(b)}</span>`).join('')}</div>` : '<p class="mini muted">この期間に読み終えた本はまだありません。トークと単語で振り返ります。</p>'}
-        <button class="btn btn-primary btn-lg" id="play">▶ ムービーを見る</button>
+        <div class="rc-row"><button class="btn btn-primary btn-lg" id="play">▶ ムービーを見る</button><button class="btn btn-lg" id="make">🎞️ 動画ファイルを作る</button></div>
         <p class="mini muted">音楽が流れます。画面の右を押すと次へ、左を押すと前に戻ります。</p>`
         : '<p class="empty">この期間の記録はまだありません。本を「読了」にすると、ここで振り返れます。</p>'}
       </div>
@@ -91,6 +92,8 @@ export function renderRecap(el, [param]) {
       for (const p of periods()) if (!list.some((x) => x.key === p.key)) list.push(p);
       draw();
     }));
+    const make = () => { close = openMaker(d, () => { close = null; $('#make', el)?.focus(); }); };
+    if ($('#make', el)) $('#make', el).onclick = make;
     const play = $('#play', el);
     if (play) play.onclick = async () => {
       play.disabled = true;
@@ -98,7 +101,7 @@ export function renderRecap(el, [param]) {
       const music = startMusic(); // made in the tap: phones only allow sound that starts there
       await Promise.race([loadCoverUrls(d.books), new Promise((r) => setTimeout(r, 5000))]);
       if (gone) { music.stop(); return; }
-      close = openPlayer(d, music, () => { close = null; draw(); $('#play', el)?.focus(); });
+      close = openPlayer(d, music, (video) => { close = null; draw(); if (video) $('#make', el)?.click(); else $('#play', el)?.focus(); });
     };
     loadCoverUrls(d.books).then(() => $$('[data-cover-of]', el).forEach((s) => {
       const b = d.books.find((x) => x.id === s.dataset.coverOf);
@@ -126,13 +129,18 @@ function coverHTML(b) {
 }
 
 // ---------------------------------------------------------------- scenes
-// Each: { bg, secs (none: stays), html, update(t, root, music) — t: seconds since it began }
+// Each: { kind, bg, secs (none: stays), html, update(t, root, music) — t: seconds since it
+// began — and v: the same words and times for the video file (recapvideo.js) }
 function buildScenes(d) {
   const { period, books, talks, words, minutes, loved } = d;
   const n = books.length;
   const scenes = [];
 
+  const journey = n ? '読書の旅' : '英語の旅';
+  const dates = `${formatDate(period.from)} – ${formatDate(period.to)}`;
   scenes.push({
+    kind: 'open',
+    v: { title: [period.title, journey], dates },
     bg: 'night',
     secs: 5,
     html: `
@@ -140,8 +148,8 @@ function buildScenes(d) {
         <div class="rc-book3d" aria-hidden="true"><i class="rc-page"></i><i class="rc-page"></i><i class="rc-page"></i><i class="rc-front"></i></div>
         <div class="rc-stars" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="left:${(i * 37) % 97}%;top:${(i * 23) % 60}%;animation-delay:${(i % 7) * 0.3}s"></i>`).join('')}</div>
         <p class="rc-kicker rc-in" style="--d:1.3s">My Reading Journey</p>
-        <h2 class="rc-title rc-in" style="--d:1.7s">${esc(period.title)}<br>${n ? '読書の旅' : '英語の旅'}</h2>
-        <p class="rc-sub rc-in" style="--d:2.5s">${formatDate(period.from)} – ${formatDate(period.to)}</p>
+        <h2 class="rc-title rc-in" style="--d:1.7s">${esc(period.title)}<br>${journey}</h2>
+        <p class="rc-sub rc-in" style="--d:2.5s">${dates}</p>
       </div>`,
   });
 
@@ -149,7 +157,13 @@ function buildScenes(d) {
     const gap = n <= 12 ? 0.85 : Math.max(0.16, 10.5 / n);
     const start = 1.2;
     let shown = -1;
+    const month = (i) => {
+      const [y, m] = books[i].finishDate.split('-').map(Number);
+      return period.key === '12m' ? `${y}年${m}月` : `${m}月`;
+    };
     scenes.push({
+      kind: 'shelf',
+      v: { books, start, gap, month, plucks: books.map((_, i) => [start + gap * i, i]) },
       bg: 'shelf',
       secs: start + gap * n + 2.2,
       html: `
@@ -166,41 +180,48 @@ function buildScenes(d) {
         if (i === shown || i < 0) return;
         shown = i;
         music.pluck(i);
-        const [y, m] = books[i].finishDate.split('-').map(Number);
-        $('.rc-month', root).textContent = period.key === '12m' ? `${y}年${m}月` : `${m}月`;
+        $('.rc-month', root).textContent = month(i);
         $('.rc-now', root).textContent = books[i].title;
       },
     });
   }
 
-  loved.forEach((b, i) => scenes.push({
+  const lovedText = (b, i) => ({ book: b, kicker: i ? 'この本も、大切な1冊' : 'とくに心に残った本', memoLabel: 'あなたのメモ', memo: b.memo && excerpt(b.memo, 70), read: `${formatDate(b.finishDate)} 読了` });
+  loved.map(lovedText).forEach((v) => { const b = v.book; scenes.push({
+    kind: 'loved',
+    v,
     bg: 'loved',
     secs: b.memo ? 6 : 4.4,
     html: `
       <div class="rc-loved">
         <div class="rc-blur" aria-hidden="true">${coverHTML(b)}</div>
-        <p class="rc-kicker rc-in" style="--d:.2s">${i ? 'この本も、大切な1冊' : 'とくに心に残った本'}</p>
+        <p class="rc-kicker rc-in" style="--d:.2s">${v.kicker}</p>
         <div class="rc-big rc-in" style="--d:.4s">${coverHTML(b)}</div>
         <h2 class="rc-booktitle rc-in" style="--d:.9s">${esc(b.title)}</h2>
         <p class="rc-rate" aria-label="★${b.rating}">${Array.from({ length: b.rating }, (_, k) => `<i style="--d:${1.2 + k * 0.14}s">★</i>`).join('')}</p>
-        ${b.memo ? `<blockquote class="rc-memo rc-in" style="--d:2.1s"><small>あなたのメモ</small>${esc(excerpt(b.memo, 70))}</blockquote>` : `<p class="rc-sub rc-in" style="--d:2s">${formatDate(b.finishDate)} 読了</p>`}
+        ${b.memo ? `<blockquote class="rc-memo rc-in" style="--d:2.1s"><small>${v.memoLabel}</small>${esc(v.memo)}</blockquote>` : `<p class="rc-sub rc-in" style="--d:2s">${v.read}</p>`}
       </div>`,
-  }));
+  }); });
 
   if (n) {
     const start = 0.6;
     const gap = Math.min(0.4, 3.2 / n);
     let count = -1;
     const [bestMonth, bestCount] = d.month || [];
+    const before = period.ongoing ? 'ここまでに読んだ本は…' : '読み終えた本は…';
+    const cheer = n === 1 ? '1冊を、最後まで読みきった！' : n < 5 ? `${n}つの物語を、最後まで！` : 'こんなに読んだんだ！';
+    const most = bestCount >= 2 && n > bestCount ? `いちばん読んだのは ${+bestMonth.slice(5)}月（${bestCount}冊）` : '';
     scenes.push({
+      kind: 'count',
+      v: { books, start, gap, before, cheer, most, plucks: books.map((_, i) => [start + 0.35 + gap * i, i + 1]) },
       bg: 'sun',
       secs: start + gap * n + 4,
       html: `
         <div class="rc-count">
-          <p class="rc-sub rc-in" style="--d:.1s">${period.ongoing ? 'ここまでに読んだ本は…' : '読み終えた本は…'}</p>
+          <p class="rc-sub rc-in" style="--d:.1s">${before}</p>
           <p class="rc-number"><b>0</b><span>冊</span></p>
-          <p class="rc-cheer rc-in" style="--d:${start + gap * n + 0.4}s">${n === 1 ? '1冊を、最後まで読みきった！' : n < 5 ? `${n}つの物語を、最後まで！` : 'こんなに読んだんだ！'}</p>
-          ${bestCount >= 2 && n > bestCount ? `<p class="rc-sub rc-in" style="--d:${start + gap * n + 1.3}s">いちばん読んだのは ${+bestMonth.slice(5)}月（${bestCount}冊）</p>` : ''}
+          <p class="rc-cheer rc-in" style="--d:${start + gap * n + 0.4}s">${cheer}</p>
+          ${most ? `<p class="rc-sub rc-in" style="--d:${start + gap * n + 1.3}s">${most}</p>` : ''}
           <div class="rc-stack" style="--n:${n}">
             ${books.map((b, i) => `<span style="--h:${hue(b.title)};--w:${72 + (hue(b.title) % 24)}%;--x:${(hue(b.title) % 9) - 4}%;--d:${(start + gap * i).toFixed(2)}s">${n <= 16 ? esc(b.title) : ''}</span>`).join('')}
           </div>
@@ -223,12 +244,15 @@ function buildScenes(d) {
       minutes && ['⏱️', minutes, '分', '英語を話した・聞いた'],
       words.length && ['🗂️', words.length, '', '新しく出会った言葉'],
     ].filter(Boolean);
+    const kicker = n ? '読むだけじゃない' : 'この期間のがんばり';
     scenes.push({
+      kind: 'stats',
+      v: { kicker, rows, terms },
       bg: 'night',
       secs: 4.5 + rows.length * 0.7,
       html: `
         <div class="rc-stats">
-          <p class="rc-kicker rc-in" style="--d:.1s">${n ? '読むだけじゃない' : 'この期間のがんばり'}</p>
+          <p class="rc-kicker rc-in" style="--d:.1s">${kicker}</p>
           ${rows.map(([icon, num, unit, label], i) => `
           <div class="rc-stat rc-in" style="--d:${0.5 + i * 0.7}s"><span>${icon}</span><p><b data-to="${num}" data-at="${0.5 + i * 0.7}">0</b>${unit}</p><small>${label}</small></div>`).join('')}
           <div class="rc-terms">${terms.map((t, i) => `<i style="--d:${(1.6 + i * 0.22).toFixed(2)}s">${esc(t)}</i>`).join('')}</div>
@@ -245,7 +269,11 @@ function buildScenes(d) {
   const who = avatarKey(d.partner?.[0] || data.settings.avatar);
   const lines = praise(d, who);
   const at = [0.9, 2.9, 5.6];
+  // The mouth moves while a line appears.
+  const talking = (t) => at.some((a, i) => t > a && t < a + 0.5 + lines[i][0].length * 0.035) && Math.sin(t * 17) + Math.sin(t * 7.3) > 0;
   scenes.push({
+    kind: 'praise',
+    v: { who, lines, at, talking },
     bg: 'party',
     secs: 10.5,
     html: `
@@ -257,14 +285,11 @@ function buildScenes(d) {
           ${lines.map(([en, ja], i) => `<p class="rc-in" style="--d:${at[i]}s"><span lang="en">${esc(en)}</span><small>${esc(ja)}</small></p>`).join('')}
         </div>
       </div>`,
-    update(t, root) {
-      // The mouth moves while a line appears.
-      const talking = at.some((a, i) => t > a && t < a + 0.5 + lines[i][0].length * 0.035);
-      $('.av', root)?.classList.toggle('mouth-open', talking && Math.sin(t * 17) + Math.sin(t * 7.3) > 0);
-    },
+    update(t, root) { $('.av', root)?.classList.toggle('mouth-open', talking(t)); },
   });
 
   scenes.push({
+    kind: 'end',
     bg: 'night',
     last: true,
     html: `
@@ -272,6 +297,7 @@ function buildScenes(d) {
         <img class="rc-picture rc-in" style="--d:.1s" alt="${esc(period.label)}の振り返りの画像">
         <div class="rc-actions rc-in" style="--d:.6s">
           <button class="btn btn-primary" data-save disabled>画像を保存・シェア</button>
+          <button class="btn" data-video>🎞️ 動画で保存</button>
           <button class="btn" data-again>↻ もう一度見る</button>
           <button class="btn" data-close>閉じる</button>
         </div>
@@ -298,7 +324,7 @@ function fitShelf(root) {
 
 // What the avatar says: [English, Japanese] × 3.
 function praise(d, who) {
-  const name = data.settings.userName;
+  const name = d.plain ? '' : data.settings.userName;
   const n = d.books.length;
   const second = n === 0 ? ['You kept showing up and using your English. That matters.', '英語を使い続けたこと、それがすごいんです。']
     : n === 1 ? ['You read a whole book, right to the last page. That takes patience.', '1冊を最後のページまで。根気がいることです。']
@@ -311,6 +337,123 @@ function praise(d, who) {
     chloe: ["You did it! I can't wait to see which story finds you next.", 'やったね！次はどんな物語に出会うのか、楽しみ！'],
   };
   return [[`${name ? `${name}, l` : 'L'}ook how far you've come!`, `${name ? `${name}さん、` : ''}こんなに進んできたんだね！`], second, closing[who] || closing.emma];
+}
+
+// Phones: the share sheet (save to photos, or send to an app). Else a download → true.
+async function saveFile(blob, url, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return false; } catch (err) { if (err.name === 'AbortError') return false; }
+  }
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  return true;
+}
+
+// ---------------------------------------------------------------- the video file
+function openMaker(d, onClose) {
+  const box = document.createElement('div');
+  box.className = 'rc rc-maker';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', '動画ファイルを作る');
+  box.tabIndex = -1;
+  document.body.appendChild(box);
+  document.body.classList.add('rc-lock');
+  const name = data.settings.userName;
+  const memos = d.loved.some((b) => b.memo);
+  const personal = [name && 'お名前', memos && '本のメモ'].filter(Boolean).join('と');
+  let plain = false;
+  let stop = null;
+  let url = '';
+  let lock = null;
+  let closed = false;
+
+  function ask(message = '') {
+    box.innerHTML = `
+      <div class="card">
+        <h2>🎞️ 動画ファイルを作る</h2>
+        ${message ? `<p class="rc-failed" role="alert">${message}</p>` : ''}
+        <p>${esc(d.period.label)}の振り返りを、音楽つきの縦長の動画にします。この端末の中で作るので、どこにも送られません。</p>
+        ${personal ? `<label class="rc-plain"><input type="checkbox" ${plain ? '' : 'checked'}> ${personal}も動画に入れる</label>
+        <p class="mini muted">SNSなどで人に見せるときは、外しておくと安心です。</p>` : ''}
+        <div class="rc-row"><button class="btn btn-primary" data-go>作る</button><button class="btn" data-x>やめる</button></div>
+      </div>`;
+    $('[data-go]', box).onclick = () => { plain = Boolean(personal) && !$('.rc-plain input', box).checked; run(); };
+    $('[data-x]', box).onclick = close;
+    box.focus();
+  }
+  async function run() {
+    const mine = new AbortController();
+    stop = mine;
+    box.innerHTML = `
+      <div class="card">
+        <h2>動画を作っています…</h2>
+        <progress max="1" value="0" aria-label="進みぐあい"></progress>
+        <p class="rc-pct" aria-live="off">準備しています</p>
+        <p class="mini muted">できあがるまで、この画面を開いたままにしてください。</p>
+        <div class="rc-row"><button class="btn" data-x>やめる</button></div>
+      </div>`;
+    $('[data-x]', box).onclick = close;
+    navigator.wakeLock?.request('screen').then((l) => { if (closed || stop !== mine) l.release(); else lock = l; }).catch(() => {});
+    try {
+      const { canMakeVideo, recapVideo } = await import('./recapvideo.js');
+      if (!(await canMakeVideo())) { ask('お使いのブラウザでは動画を作れません。iPhone・iPad は iOS 16.4 以降の Safari、パソコンは最新の Chrome か Safari、Edge でお試しください。'); return; }
+      const shown = plain ? { ...d, plain: true, loved: d.loved.map((b) => ({ ...b, memo: '' })) } : d;
+      await Promise.race([loadCoverUrls(d.books), new Promise((r) => setTimeout(r, 15000))]);
+      const urlOf = (b) => urls.get(b.cover);
+      const blob = await recapVideo({
+        scenes: buildScenes(shown),
+        urlOf,
+        picture: await recapPicture(d, urlOf),
+        signal: mine.signal,
+        onProgress(k) {
+          if (mine.signal.aborted) return;
+          $('progress', box).value = k;
+          $('.rc-pct', box).textContent = `${Math.floor(k * 100)}%`;
+        },
+      });
+      if (!mine.signal.aborted) done(blob);
+    } catch (err) {
+      if (mine.signal.aborted) return;
+      console.warn('recap video', err);
+      ask('動画を作れませんでした。ほかのアプリやタブを閉じてから、もう一度お試しください。');
+    } finally {
+      lock?.release().catch(() => {});
+      lock = null;
+      stop = null;
+    }
+  }
+  function done(blob) {
+    url = URL.createObjectURL(blob);
+    const file = `yosho-talk-${d.period.key}.${blob.type === 'video/mp4' ? 'mp4' : 'mov'}`;
+    box.innerHTML = `
+      <div class="card">
+        <h2>動画ができました</h2>
+        <video src="${url}#t=3.5" controls playsinline preload="auto"></video>
+        <div class="rc-row"><button class="btn btn-primary" data-save>保存・シェア</button><button class="btn" data-x>閉じる</button></div>
+        <p class="mini muted">${Math.max(1, Math.round(blob.size / 1e6))}MB ・ 閉じると消えるので、先に保存してください。</p>
+      </div>`;
+    $('[data-save]', box).onclick = async () => { if (await saveFile(blob, url, file)) toast('動画を保存しました', 'success'); };
+    $('[data-x]', box).onclick = close;
+    $('[data-save]', box).focus();
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    stop?.abort();
+    document.removeEventListener('keydown', onKey);
+    document.body.classList.remove('rc-lock');
+    box.remove();
+    if (url) setTimeout(() => URL.revokeObjectURL(url), 60000); // a download may still read it
+    onClose();
+  }
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  ask();
+  return close;
 }
 
 // ---------------------------------------------------------------- player
@@ -369,8 +512,9 @@ function openPlayer(d, music, onClose) {
     if (s.last) {
       showPicture();
       $('[data-save]', stage).onclick = save;
+      $('[data-video]', stage).onclick = () => close(true);
       $('[data-again]', stage).onclick = () => { setPaused(false); go(0); };
-      $('[data-close]', stage).onclick = close;
+      $('[data-close]', stage).onclick = () => close();
     }
   }
   function frame(now) {
@@ -397,19 +541,9 @@ function openPlayer(d, music, onClose) {
   }
   async function save() {
     if (!picture) return;
-    const name = `yosho-talk-${d.period.key}.png`;
-    const file = new File([picture.blob], name, { type: 'image/png' });
-    // Phones: the share sheet (save to photos, or send to an app). Else a download.
-    if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; }
-    }
-    const a = document.createElement('a');
-    a.href = picture.url;
-    a.download = name;
-    a.click();
-    toast('画像を保存しました', 'success');
+    if (await saveFile(picture.blob, picture.url, `yosho-talk-${d.period.key}.png`)) toast('画像を保存しました', 'success');
   }
-  function close() {
+  function close(video = false) { // video: go on to make the video file
     if (closed) return;
     closed = true;
     cancelAnimationFrame(raf);
@@ -420,7 +554,7 @@ function openPlayer(d, music, onClose) {
     document.body.classList.remove('rc-lock');
     box.remove();
     if (picture) setTimeout(() => URL.revokeObjectURL(picture.url), 30000); // a download may still read it
-    onClose();
+    onClose(video === true);
   }
   const onHide = () => { if (document.hidden) setPaused(true); };
   const onResize = () => fitShelf(stage); // (a phone or tablet turned round)

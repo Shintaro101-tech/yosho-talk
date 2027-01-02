@@ -8,10 +8,8 @@ const PATTERN = [0, 2, 1, 3, 2, 1, 3, 2];
 const SCALE = [72, 74, 76, 79, 81, 84, 86, 88];
 const hz = (m) => 440 * 2 ** ((m - 69) / 12);
 
-export function startMusic() {
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return { pluck() {}, pause() {}, resume() {}, mute() {}, stop() {} };
-  const ctx = new Ctx();
+// The sound of it, on a live context or one that renders to a buffer.
+function instrument(ctx) {
   const out = ctx.createGain();
   out.gain.value = 0.5;
   // A short echo gives the notes some room.
@@ -36,6 +34,43 @@ export function startMusic() {
     osc.stop(at + length + 0.05);
   };
 
+  return {
+    out,
+    back,
+    pluck(i, at) { note(SCALE[i % SCALE.length], at, { length: 0.9, level: 0.1, type: 'sine' }); },
+    step(n, at) {
+      const chord = CHORDS[Math.floor(n / 8) % CHORDS.length];
+      const i = n % 8;
+      if (i === 0) chord.slice(0, 3).forEach((m) => note(m, at, { length: STEP * 8.5, level: 0.035, type: 'sine', attack: 0.5 }));
+      note(chord[PATTERN[i]] + 12, at, { level: i % 4 ? 0.06 : 0.09 });
+    },
+  };
+}
+
+// The whole piece for the video file: `secs` long, plucks: [[seconds, i], …], fading at the end.
+export async function renderMusic(secs, plucks) {
+  const rate = 48000;
+  const ctx = new OfflineAudioContext(1, Math.round(secs * rate), rate);
+  const { out, back, pluck, step } = instrument(ctx);
+  for (const g of [out, back]) {
+    g.gain.setValueAtTime(g.gain.value, Math.max(0, secs - 2.5));
+    g.gain.linearRampToValueAtTime(0, secs - 0.1);
+  }
+  for (let n = 0; 0.1 + n * STEP < secs; n++) step(n, 0.1 + n * STEP);
+  for (const [at, i] of plucks) pluck(i, at);
+  const sound = await ctx.startRendering();
+  // Louder than in the app: a file is played among others.
+  const wave = sound.getChannelData(0);
+  const peak = wave.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  if (peak) for (let i = 0; i < wave.length; i++) wave[i] *= 0.6 / peak;
+  return sound;
+}
+
+export function startMusic() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return { pluck() {}, pause() {}, resume() {}, mute() {}, stop() {} };
+  const ctx = new Ctx();
+  const { out, pluck, step: play } = instrument(ctx);
   let step = 0;
   let next = ctx.currentTime + 0.1;
   // Notes are set a little ahead of time; the timer only tops them up.
@@ -43,17 +78,14 @@ export function startMusic() {
     if (ctx.state !== 'running') return;
     if (next < ctx.currentTime) next = ctx.currentTime + 0.05;
     while (next < ctx.currentTime + 0.6) {
-      const chord = CHORDS[Math.floor(step / 8) % CHORDS.length];
-      const i = step % 8;
-      if (i === 0) chord.slice(0, 3).forEach((m) => note(m, next, { length: STEP * 8.5, level: 0.035, type: 'sine', attack: 0.5 }));
-      note(chord[PATTERN[i]] + 12, next, { level: i % 4 ? 0.06 : 0.09 });
+      play(step, next);
       next += STEP;
       step++;
     }
   }, 150);
 
   return {
-    pluck(i) { if (ctx.state === 'running') note(SCALE[i % SCALE.length], ctx.currentTime, { length: 0.9, level: 0.1, type: 'sine' }); },
+    pluck(i) { if (ctx.state === 'running') pluck(i, ctx.currentTime); },
     pause() { ctx.suspend(); },
     resume() { ctx.resume(); },
     mute(on) { out.gain.value = on ? 0 : 0.5; },

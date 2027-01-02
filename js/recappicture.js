@@ -3,17 +3,17 @@
 
 const W = 1080;
 const H = 1350;
-const ROUND = "'M PLUS Rounded 1c', 'Hiragino Sans', sans-serif";
-const SERIF = "Fraunces, Georgia, serif";
+export const ROUND = "'M PLUS Rounded 1c', 'Hiragino Sans', sans-serif";
+export const SERIF = "Fraunces, Georgia, serif";
 
-const load = (src) => new Promise((resolve) => {
+export const load = (src) => new Promise((resolve) => {
   if (!src) { resolve(null); return; }
   const img = new Image();
   img.onload = () => resolve(img);
   img.onerror = () => resolve(null);
   img.src = src;
 });
-const hue = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+export const hue = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
 
 // urlOf(book): its cover as a data: or blob: URL (others would lock the canvas).
 export async function recapPicture(d, urlOf) {
@@ -102,7 +102,7 @@ export async function recapPicture(d, urlOf) {
   return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('encode'))), 'image/png'));
 }
 
-function drawCover(g, img, book, x, y, w, h) {
+export function drawCover(g, img, book, x, y, w, h) {
   g.save();
   g.shadowColor = 'rgba(0,0,0,.45)';
   g.shadowBlur = 18;

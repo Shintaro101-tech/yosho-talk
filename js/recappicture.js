@@ -18,7 +18,7 @@ const hue = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
 // urlOf(book): its cover as a data: or blob: URL (others would lock the canvas).
 export async function recapPicture(d, urlOf) {
   const { period, books, talks, words, minutes } = d;
-  const head = `${period.title}${books.length ? '洋書の旅' : '英語の旅'}`;
+  const head = `${period.title}${books.length ? '読書の旅' : '英語の旅'}`;
   const stats = [
     books.length && [books.length, '冊', '読み終えた本'],
     minutes ? [minutes, '分', '英語でトーク'] : talks.length && [talks.length, '回', '英語でトーク'],

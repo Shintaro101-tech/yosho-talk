@@ -140,7 +140,7 @@ function buildScenes(d) {
         <div class="rc-book3d" aria-hidden="true"><i class="rc-page"></i><i class="rc-page"></i><i class="rc-page"></i><i class="rc-front"></i></div>
         <div class="rc-stars" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="left:${(i * 37) % 97}%;top:${(i * 23) % 60}%;animation-delay:${(i % 7) * 0.3}s"></i>`).join('')}</div>
         <p class="rc-kicker rc-in" style="--d:1.3s">My Reading Journey</p>
-        <h2 class="rc-title rc-in" style="--d:1.7s">${esc(period.title)}<br>${n ? '洋書の旅' : '英語の旅'}</h2>
+        <h2 class="rc-title rc-in" style="--d:1.7s">${esc(period.title)}<br>${n ? '読書の旅' : '英語の旅'}</h2>
         <p class="rc-sub rc-in" style="--d:2.5s">${formatDate(period.from)} – ${formatDate(period.to)}</p>
       </div>`,
   });
@@ -155,7 +155,7 @@ function buildScenes(d) {
       html: `
         <div class="rc-shelf">
           <p class="rc-month" aria-live="off">&nbsp;</p>
-          <div class="rc-grid" style="--cols:${columns(n)}">
+          <div class="rc-grid">
             ${books.map((b, i) => `<span class="rc-slot" style="--d:${(start + gap * i).toFixed(2)}s">${coverHTML(b)}</span>`).join('')}
           </div>
           <p class="rc-now">&nbsp;</p>
@@ -282,10 +282,18 @@ function buildScenes(d) {
 
 const excerpt = (s, max) => { const t = [...String(s).replace(/\s+/g, ' ').trim()]; return t.length > max ? `${t.slice(0, max).join('')}…` : t.join(''); };
 
-// Columns for n covers, so that they fill a tall screen and all fit.
-export function columns(n) {
-  for (const [max, cols] of [[1, 1], [4, 2], [12, 3], [20, 4], [35, 5], [48, 6], [70, 7], [88, 8]]) if (n <= max) return cols;
-  return Math.ceil(Math.sqrt(n * 0.75));
+// Makes the shelf's covers as large as they can be with all of them on the screen.
+function fitShelf(root) {
+  const grid = $('.rc-grid', root);
+  if (!grid) return;
+  const n = grid.children.length;
+  const gap = parseFloat(getComputedStyle(grid).columnGap) || 8;
+  let best = 0;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    best = Math.max(best, Math.min((grid.clientWidth - gap * (cols - 1)) / cols, (grid.clientHeight - gap * (rows - 1)) / rows / 1.5));
+  }
+  grid.style.setProperty('--w', `${Math.floor(best * 10) / 10 - 0.5}px`);
 }
 
 // What the avatar says: [English, Japanese] × 3.
@@ -337,7 +345,7 @@ function openPlayer(d, music, onClose) {
   let raf = 0;
   let picture = null; // { blob, url }
   let closed = false;
-  recapPicture(d, (b) => urls.get(b.cover), columns).then((blob) => {
+  recapPicture(d, (b) => urls.get(b.cover)).then((blob) => {
     if (closed) return;
     picture = { blob, url: URL.createObjectURL(blob) };
     showPicture();
@@ -356,6 +364,7 @@ function openPlayer(d, music, onClose) {
     const s = scenes[at];
     s.begin?.();
     stage.innerHTML = `<section class="rc-scene rc-bg-${s.bg}">${s.html}</section>`;
+    fitShelf(stage);
     bars.forEach((b, k) => (b.style.transform = `scaleX(${k < at || (k === at && s.last) ? 1 : 0})`));
     if (s.last) {
       showPicture();
@@ -407,12 +416,14 @@ function openPlayer(d, music, onClose) {
     music.stop();
     document.removeEventListener('visibilitychange', onHide);
     document.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
     document.body.classList.remove('rc-lock');
     box.remove();
     if (picture) setTimeout(() => URL.revokeObjectURL(picture.url), 30000); // a download may still read it
     onClose();
   }
   const onHide = () => { if (document.hidden) setPaused(true); };
+  const onResize = () => fitShelf(stage); // (a phone or tablet turned round)
   const onKey = (e) => {
     if (e.key === 'Escape') close();
     else if (e.key === 'ArrowRight' && !scenes[at].last) { setPaused(false); go(at + 1); }
@@ -421,6 +432,7 @@ function openPlayer(d, music, onClose) {
   };
   document.addEventListener('visibilitychange', onHide);
   document.addEventListener('keydown', onKey);
+  window.addEventListener('resize', onResize);
   $('[data-pause]', box).onclick = () => setPaused(!paused);
   $('[data-mute]', box).onclick = (e) => {
     muted = !muted;

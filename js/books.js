@@ -530,7 +530,7 @@ export function renderBookDetail(el, [id]) {
     const fin = $('#finish', el);
     if (fin) fin.onclick = () => { updateBook(b.id, { status: 'finished', finishDate: b.finishDate || today() }); draw(); };
     $('#del', el).onclick = () => {
-      if (!confirm(`「${b.title}」を削除しますか？（単語帳の単語は残ります）`)) return;
+      if (!confirm(`「${b.title}」を削除しますか？（単語帳の単語とトークの履歴は残ります）`)) return;
       deleteBook(b.id);
       toast('削除しました');
       location.hash = '#/books';

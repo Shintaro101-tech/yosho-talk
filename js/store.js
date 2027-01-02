@@ -103,11 +103,19 @@ export function updateBook(id, patch) {
   Object.assign(b, patch);
   save();
 }
+// Its words and talks stay, and keep the book's title.
 export function deleteBook(id) {
+  const title = getBook(id)?.title;
+  if (title) for (const x of [...data.vocab, ...data.talks]) if (x.bookId === id) x.bookTitle = title;
   data.books = data.books.filter((b) => b.id !== id);
   save();
 }
 export const getBook = (id) => data.books.find((b) => b.id === id);
+// The title of a word's book, also when the book was deleted (books deleted before words
+// kept the title: from a talk about the book, if there is one). '' when not known.
+export const bookTitleOf = (v) => (v?.bookId
+  ? getBook(v.bookId)?.title || v.bookTitle || data.talks.find((t) => t.bookId === v.bookId && t.bookTitle)?.bookTitle || ''
+  : '');
 
 // ---------- Vocab ----------
 export function addVocab(v) {

@@ -1,6 +1,6 @@
 import { $, $$, esc, openDialog, toast } from './util.js';
 import { speakTerm, prefetchRecordings, creditHTML } from './speech.js';
-import { data, save, addVocab, updateVocab, deleteVocab, getBook } from './store.js';
+import { data, save, addVocab, updateVocab, deleteVocab, getBook, bookTitleOf } from './store.js';
 import { relayReady } from './api.js';
 import { responsesJSON } from './live.js';
 import { searchImages, picturesHTML } from './images.js';
@@ -18,6 +18,10 @@ export function renderWords(el) {
     const list = data.vocab.filter((v) =>
       (!bookFilter || v.bookId === bookFilter) &&
       (!q || v.term.toLowerCase().includes(q) || v.meaning.includes(query)));
+    const gone = (id) => { // a deleted book
+      const title = data.vocab.filter((v) => v.bookId === id).map(bookTitleOf).find(Boolean);
+      return title ? `${title}（削除した本）` : '（削除した本）';
+    };
     const bookIds = [...new Set(data.vocab.map((v) => v.bookId).filter(Boolean))];
 
     el.innerHTML = `
@@ -34,7 +38,7 @@ export function renderWords(el) {
         <input type="search" id="q" placeholder="🔍 単語・意味で検索" value="${esc(query)}">
         <select id="bf">
           <option value="">すべての本</option>
-          ${bookIds.map((id) => `<option value="${id}" ${id === bookFilter ? 'selected' : ''}>${esc(getBook(id)?.title || '（削除された本）')}</option>`).join('')}
+          ${bookIds.map((id) => `<option value="${id}" ${id === bookFilter ? 'selected' : ''}>${esc(getBook(id)?.title || gone(id))}</option>`).join('')}
         </select>
       </div>
       ${list.length ? `<ul class="word-list">${list.map(wordRow).join('')}</ul>`
@@ -76,6 +80,7 @@ export function renderWords(el) {
 
 function wordRow(v) {
   const book = v.bookId ? getBook(v.bookId) : null;
+  const goneTitle = book ? '' : bookTitleOf(v); // its book was deleted
   return `
     <li class="word card" data-id="${v.id}">
       <div class="word-head">
@@ -94,6 +99,7 @@ function wordRow(v) {
       ${v.example ? `<p class="example">${esc(v.example)} <button class="icon-btn sm" data-speak="${esc(v.example)}" aria-label="例文を聞く">🔊</button></p>` : ''}
       ${v.note ? `<p class="mini muted">${esc(v.note)}</p>` : ''}
       ${book ? `<a class="word-book" href="#/book/${book.id}" title="この語が出てきた本">${bookCover(book, 'xs')}<span>${esc(book.title)}</span></a>` : ''}
+      ${goneTitle ? `<p class="mini muted">📖 ${esc(goneTitle)}</p>` : ''}
     </li>`;
 }
 
@@ -167,6 +173,7 @@ function openWordForm(v, done) {
       <label>本
         <select name="bookId">
           <option value="">—</option>
+          ${v?.bookId && !getBook(v.bookId) ? `<option value="${esc(v.bookId)}" selected>${esc(bookTitleOf(v))}（削除した本）</option>` : ''}
           ${data.books.map((b) => `<option value="${b.id}" ${v?.bookId === b.id ? 'selected' : ''}>${esc(b.title)}</option>`).join('')}
         </select>
       </label>

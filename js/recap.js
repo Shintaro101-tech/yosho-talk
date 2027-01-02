@@ -72,8 +72,8 @@ export function renderRecap(el, [param]) {
         ${hasAny(d) ? `
         <p class="recap-sum"><span>📚 <strong>${d.books.length}</strong> 冊</span><span>🎙️ トーク <strong>${d.talks.length}</strong> 回</span><span>🗂️ 単語 <strong>${d.words.length}</strong></span></p>
         ${d.books.length ? `<div class="recap-strip">${d.books.map((b) => `<span data-cover-of="${b.id}">${coverHTML(b)}</span>`).join('')}</div>` : '<p class="mini muted">この期間に読み終えた本はまだありません。トークと単語で振り返ります。</p>'}
-        <div class="rc-row"><button class="btn btn-primary btn-lg" id="play">▶ ムービーを見る</button><button class="btn btn-lg" id="make">🎞️ 動画ファイルを作る</button></div>
-        <p class="mini muted">音楽が流れます。画面の右を押すと次へ、左を押すと前に戻ります。</p>`
+        <button class="btn btn-primary btn-lg" id="play">▶ ムービーを見る</button>
+        <p class="mini muted">音楽が流れます。画面の右を押すと次へ、左を押すと前に戻ります。<br>最後の画面で、動画や画像として保存できます。</p>`
         : '<p class="empty">この期間の記録はまだありません。本を「読了」にすると、ここで振り返れます。</p>'}
       </div>
       ${undated.length ? `
@@ -92,8 +92,7 @@ export function renderRecap(el, [param]) {
       for (const p of periods()) if (!list.some((x) => x.key === p.key)) list.push(p);
       draw();
     }));
-    const make = () => { close = openMaker(d, () => { close = null; $('#make', el)?.focus(); }); };
-    if ($('#make', el)) $('#make', el).onclick = make;
+    const make = () => { close = openMaker(d, () => { close = null; $('#play', el)?.focus(); }); };
     const play = $('#play', el);
     if (play) play.onclick = async () => {
       play.disabled = true;
@@ -101,7 +100,7 @@ export function renderRecap(el, [param]) {
       const music = startMusic(); // made in the tap: phones only allow sound that starts there
       await Promise.race([loadCoverUrls(d.books), new Promise((r) => setTimeout(r, 5000))]);
       if (gone) { music.stop(); return; }
-      close = openPlayer(d, music, (video) => { close = null; draw(); if (video) $('#make', el)?.click(); else $('#play', el)?.focus(); });
+      close = openPlayer(d, music, (video) => { close = null; draw(); if (video) make(); else $('#play', el)?.focus(); });
     };
     loadCoverUrls(d.books).then(() => $$('[data-cover-of]', el).forEach((s) => {
       const b = d.books.find((x) => x.id === s.dataset.coverOf);
@@ -296,8 +295,8 @@ function buildScenes(d) {
       <div class="rc-end">
         <img class="rc-picture rc-in" style="--d:.1s" alt="${esc(period.label)}の振り返りの画像">
         <div class="rc-actions rc-in" style="--d:.6s">
-          <button class="btn btn-primary" data-save disabled>画像を保存・シェア</button>
-          <button class="btn" data-video>🎞️ 動画で保存</button>
+          <button class="btn btn-primary" data-video>🎞️ 動画で保存</button>
+          <button class="btn" data-save disabled>🖼️ 画像で保存</button>
           <button class="btn" data-again>↻ もう一度見る</button>
           <button class="btn" data-close>閉じる</button>
         </div>

@@ -938,7 +938,7 @@ body.rc-lock { overflow: hidden; }
 .rc-bars i { flex: 1; height: 3px; border-radius: 2px; background: rgba(127, 127, 127, .45); overflow: hidden; }
 .rc-bars b { display: block; height: 100%; background: #fff; transform: scaleX(0); transform-origin: left; }
 .rc-tools { position: absolute; top: calc(18px + env(safe-area-inset-top)); right: 8px; display: flex; gap: 4px; }
-.rc-tools button { width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(2, 30, 40, .45); color: #fff; font-size: 1rem; cursor: pointer; }
+.rc-tools button { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: rgba(2, 30, 40, .45); color: #fff; font-size: 1rem; cursor: pointer; }
 .rc.paused *, .rc.paused *::before { animation-play-state: paused !important; }
 
 .rc-scene { position: absolute; inset: 0; --u: min(1cqw, .5625cqh); padding: calc(70px + env(safe-area-inset-top)) max(calc(6 * var(--u)), (100cqw - var(--wide)) / 2) calc(24px + env(safe-area-inset-bottom)); --wide: calc(92 * var(--u)); animation: rcFade .5s both; overflow: hidden; }
@@ -963,7 +963,10 @@ body.rc-lock { overflow: hidden; }
 .rc-page { background: linear-gradient(90deg, #E9D9AE, #FFFDF4 18%); box-shadow: 0 calc(2 * var(--u)) calc(6 * var(--u)) rgba(0, 0, 0, .35); }
 .rc-page:nth-child(2) { animation: rcTurn 1.5s 1.15s ease-in-out both; }
 .rc-page:nth-child(3) { animation: rcTurn 1.5s .85s ease-in-out both; }
-.rc-front { background: #F6C21C url('../assets/brand/logo-mark.svg') center / 58% no-repeat; box-shadow: inset calc(3 * var(--u)) 0 0 rgba(6, 60, 79, .16); animation: rcTurn 1.5s .55s ease-in-out both; }
+.rc-front { background: #F6C21C; box-shadow: inset calc(3 * var(--u)) 0 0 rgba(6, 60, 79, .16); animation: rcTurn 1.5s .55s ease-in-out both; }
+/* The mark, turned round while the cover stands on edge: the right way round on both sides. */
+.rc-front::before { content: ''; position: absolute; inset: 0; background: url('../assets/brand/logo-mark.svg') center / 58% no-repeat; animation: rcMark 1.5s .55s both; }
+@keyframes rcMark { 0%, 51% { transform: none; } 51.01%, 100% { transform: scaleX(-1); } }
 @keyframes rcTurn { from { transform: none; } to { transform: rotateY(-172deg); } }
 .rc-stars { position: absolute; inset: 0; pointer-events: none; }
 .rc-stars i { position: absolute; width: calc(1.2 * var(--u)); height: calc(1.2 * var(--u)); border-radius: 50%; background: #F6C21C; animation: rcTwinkle 2.2s infinite alternate both; }

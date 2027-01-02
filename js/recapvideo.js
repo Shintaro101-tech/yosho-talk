@@ -108,27 +108,40 @@ const SCENES = {
     const h = 54 * U;
     const x = W / 2 + 17 * U - w / 2; // the spine is near the middle once it is open
     const y = H * 0.27;
-    const side = (paint) => { const c = canvas(w, h); const q = c.getContext('2d'); q.beginPath(); q.roundRect(0, 0, w, h, [U, 3 * U, 3 * U, U]); q.clip(); paint(q); return c; };
+    const side = (paint) => { const c = canvas(w * 2, h * 2); const q = c.getContext('2d'); q.scale(2, 2); q.beginPath(); q.roundRect(0, 0, w, h, [U, 3 * U, 3 * U, U]); q.clip(); paint(q); return c; };
     const page = side((q) => { const l = q.createLinearGradient(0, 0, w, 0); l.addColorStop(0, '#E9D9AE'); l.addColorStop(0.18, '#FFFDF4'); q.fillStyle = l; q.fillRect(0, 0, w, h); });
-    const front = side((q) => {
+    // The mark is the right way round on both sides of the cover.
+    const cover = (over) => side((q) => {
       q.fillStyle = GOLD;
       q.fillRect(0, 0, w, h);
       const s = w * 0.58;
-      if (art.mark) q.drawImage(art.mark, (w - s) / 2, (h - s) / 2, s, s);
+      q.save();
+      q.translate(w / 2, h / 2);
+      if (over) q.scale(-1, 1);
+      if (art.mark) q.drawImage(art.mark, -s / 2, -s / 2, s, s);
+      q.restore();
       q.fillStyle = 'rgba(6,60,79,.16)';
       q.fillRect(0, 0, 3 * U, h);
     });
-    // Turned on its left edge by `angle`, in narrow strips.
+    const front = cover(false);
+    const inside = cover(true);
+    // Turned on its left edge by `angle`, in narrow strips (past 90° they run right to left).
     const turn = (c, angle) => {
-      if (!angle) { g.drawImage(c, x, y); return; }
+      if (!angle) { g.drawImage(c, x, y, w, h); return; }
       const p = 220 * U;
       const at = (q) => { const s = p / (p - q * Math.sin(angle)); return { x: x + w / 2 + (q * Math.cos(angle) - w / 2) * s, s }; };
-      const N = 60;
+      const N = 216;
+      const cut = c.width / N;
       for (let i = 0; i < N; i++) {
         const a = at((w * i) / N);
         const b = at((w * (i + 1)) / N);
-        const left = Math.min(a.x, b.x);
-        g.drawImage(c, (c.width * i) / N, 0, c.width / N, c.height, left - 0.5, y + (h / 2) * (1 - a.s), Math.abs(b.x - a.x) + 1, h * a.s);
+        const wide = b.x - a.x; // negative when it is turned over
+        const more = i < N - 1 ? 1.25 : 1; // a little under the next strip: no gaps
+        g.save();
+        g.translate(a.x, y + (h / 2) * (1 - a.s));
+        g.scale(wide < 0 ? -1 : 1, 1);
+        g.drawImage(c, cut * i, 0, Math.min(cut * more, c.width - cut * i), c.height, 0, 0, Math.abs(wide) * more, h * a.s);
+        g.restore();
       }
     };
     const k = (t, d) => inOut(clamp((t - d) / 1.5)) * ((172 * Math.PI) / 180);
@@ -151,7 +164,8 @@ const SCENES = {
         g.restore();
         turn(page, k(t, 1.15));
         turn(page, k(t, 0.85));
-        turn(front, k(t, 0.55));
+        const angle = k(t, 0.55);
+        turn(angle > Math.PI / 2 ? inside : front, angle);
       });
       const top = y + h + 8 * U;
       rise(g, t, 1.3, () => { g.fillStyle = GOLD; font(g, 600, 5, SERIF); say(g, 'My Reading Journey', W / 2, top, 5, 1.6); });

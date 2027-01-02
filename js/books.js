@@ -30,6 +30,8 @@ export function renderBooks(el) {
         </div>
         <button class="btn btn-primary" id="addBook">＋ 本を追加</button>
       </section>
+      ${data.books.some((b) => b.status === 'finished') ? `
+      <a class="recap-link" href="#/recap"><span>🎬</span><span><b>読書の振り返りムービー</b><small>1年間に読んだ本を思い出そう</small></span><i>見る ›</i></a>` : ''}
       <div class="toolbar">
         <div class="seg" role="tablist">
           <button data-mode="list" class="${viewMode === 'list' ? 'on' : ''}">リスト</button>

@@ -275,8 +275,9 @@ async function sync() {
       const before = JSON.stringify([data.books, data.vocab, data.talks]);
       apply(pulled);
       lastPull = Date.now();
-      // Redraw the page if another device changed something (not in the middle of a talk).
-      if (JSON.stringify([data.books, data.vocab, data.talks]) !== before && !location.hash.startsWith('#/talk')) {
+      // Redraw the page if another device changed something (not in the middle of a talk,
+      // or while a recap is playing).
+      if (JSON.stringify([data.books, data.vocab, data.talks]) !== before && !location.hash.startsWith('#/talk') && !document.body.classList.contains('rc-lock')) {
         window.dispatchEvent(new HashChangeEvent('hashchange'));
       }
       break;

@@ -1,0 +1,445 @@
+// 振り返りムービー (#/recap): an animated look back at the books finished in a year (this
+// year so far, the last 12 months, or an earlier year), made from what the app already
+// keeps: covers, finish dates, stars, the learner's own notes, talks and words. It can be
+// made at any time; nothing is sent anywhere and no AI is used.
+
+import { $, $$, esc, toast, today, localDate, formatDate } from './util.js';
+import { data, updateBook } from './store.js';
+import { cacheCover } from './covers.js';
+import { AVATARS, avatarKey, avatarHTML } from './avatars.js';
+import { startMusic } from './recapmusic.js';
+import { recapPicture } from './recappicture.js';
+
+// ---------------------------------------------------------------- what to look back on
+const finished = () => data.books.filter((b) => b.status === 'finished');
+
+// Periods that can be chosen: this year so far, the last 12 months, earlier years with
+// something in them.
+function periods() {
+  const now = today();
+  const year = +now.slice(0, 4);
+  const years = new Set([...finished().map((b) => b.finishDate), ...data.talks.map((t) => t.date)]
+    .map((d) => +(d || '').slice(0, 4)).filter((y) => y && y < year));
+  return [
+    { key: String(year), tab: '今年', label: `${year}年`, from: `${year}-01-01`, to: now, ongoing: true, title: `${year}年、ここまでの` },
+    { key: '12m', tab: '直近の1年間', label: 'この1年', from: localDate(new Date(year - 1, now.slice(5, 7) - 1, +now.slice(8) + 1)), to: now, ongoing: true, title: 'この1年間の' },
+    ...[...years].sort((a, b) => b - a).map((y) => ({ key: String(y), tab: `${y}年`, label: `${y}年`, from: `${y}-01-01`, to: `${y}-12-31`, title: `${y}年の` })),
+  ];
+}
+
+export function collect(p) {
+  const within = (d) => d && d >= p.from && d <= p.to;
+  const books = finished().filter((b) => within(b.finishDate)).sort((a, b) => a.finishDate.localeCompare(b.finishDate));
+  const talks = data.talks.filter((t) => within(t.date));
+  const words = data.vocab.filter((v) => v.createdAt && within(localDate(new Date(v.createdAt))));
+  const minutes = Math.round(talks.reduce((n, t) => n + (t.durationSec || 0), 0) / 60);
+  const count = (list) => Object.entries(list.reduce((n, k) => ({ ...n, [k]: (n[k] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0];
+  const partner = count(talks.map((t) => Object.keys(AVATARS).find((k) => AVATARS[k].name === t.avatarName)).filter(Boolean));
+  const month = count(books.map((b) => b.finishDate.slice(0, 7)));
+  // The best loved: 4 stars or more, at most 3, shown in the order they were read.
+  const loved = [...books].filter((b) => b.rating >= 4).sort((a, b) => b.rating - a.rating || Boolean(b.memo) - Boolean(a.memo)).slice(0, 3)
+    .sort((a, b) => a.finishDate.localeCompare(b.finishDate));
+  return { period: p, books, talks, words, minutes, partner, month, loved };
+}
+const hasAny = (d) => d.books.length || d.talks.length || d.words.length;
+
+// ---------------------------------------------------------------- the page
+export function renderRecap(el, [param]) {
+  const list = periods();
+  let chosen = list.find((p) => p.key === param)
+    || [list[0], list[1], ...list.slice(2)].find((p) => collect(p).books.length)
+    || list.find((p) => hasAny(collect(p))) || list[0];
+  let close = null;
+  let gone = false;
+
+  const draw = () => {
+    const d = collect(chosen);
+    const undated = finished().filter((b) => !b.finishDate);
+    el.innerHTML = `
+      <section class="hero">
+        <div>
+          <h1>Reading Recap</h1>
+          <p class="tagline">読んだ本を、ムービーで振り返ろう。</p>
+          <p class="muted">いつでも、何度でも作れます。</p>
+        </div>
+      </section>
+      <div class="card recap-setup">
+        <div class="seg recap-periods" role="group" aria-label="振り返る期間">
+          ${list.map((p) => `<button data-p="${p.key}" class="${p === chosen ? 'on' : ''}" aria-pressed="${p === chosen}">${p.tab}</button>`).join('')}
+        </div>
+        <p class="mini muted">${formatDate(chosen.from)} 〜 ${formatDate(chosen.to)}</p>
+        ${hasAny(d) ? `
+        <p class="recap-sum"><span>📚 <strong>${d.books.length}</strong> 冊</span><span>🎙️ トーク <strong>${d.talks.length}</strong> 回</span><span>🗂️ 単語 <strong>${d.words.length}</strong></span></p>
+        ${d.books.length ? `<div class="recap-strip">${d.books.map((b) => `<span data-cover-of="${b.id}">${coverHTML(b)}</span>`).join('')}</div>` : '<p class="mini muted">この期間に読み終えた本はまだありません。トークと単語で振り返ります。</p>'}
+        <button class="btn btn-primary btn-lg" id="play">▶ ムービーを見る</button>
+        <p class="mini muted">音楽が流れます。画面の右を押すと次へ、左を押すと前に戻ります。</p>`
+        : '<p class="empty">この期間の記録はまだありません。本を「読了」にすると、ここで振り返れます。</p>'}
+      </div>
+      ${undated.length ? `
+      <div class="card recap-undated">
+        <h2>読了日のない本</h2>
+        <p class="mini muted">読了日を入れると、その年の振り返りに入ります。だいたいの日付で大丈夫です。</p>
+        ${undated.map((b) => `<label><span>${esc(b.title)}</span><input type="date" max="${today()}" data-date="${b.id}"></label>`).join('')}
+      </div>` : ''}
+      <p class="mini muted">本は読了日で選ばれます。日付を直すときは<a href="#/books">本棚</a>で本を開き、「編集」から変えられます。</p>`;
+    $$('[data-p]', el).forEach((b) => (b.onclick = () => { chosen = list.find((p) => p.key === b.dataset.p); draw(); }));
+    $$('[data-date]', el).forEach((i) => (i.onchange = () => {
+      if (!i.value || i.value > today()) return;
+      updateBook(i.dataset.date, { finishDate: i.value });
+      toast('読了日を保存しました', 'success');
+      // Its year may be a new one to choose.
+      for (const p of periods()) if (!list.some((x) => x.key === p.key)) list.push(p);
+      draw();
+    }));
+    const play = $('#play', el);
+    if (play) play.onclick = async () => {
+      play.disabled = true;
+      play.textContent = '準備しています…';
+      const music = startMusic(); // made in the tap: phones only allow sound that starts there
+      await Promise.race([loadCoverUrls(d.books), new Promise((r) => setTimeout(r, 5000))]);
+      if (gone) { music.stop(); return; }
+      close = openPlayer(d, music, () => { close = null; draw(); $('#play', el)?.focus(); });
+    };
+    loadCoverUrls(d.books).then(() => $$('[data-cover-of]', el).forEach((s) => {
+      const b = d.books.find((x) => x.id === s.dataset.coverOf);
+      if (b && urls.has(b.cover)) s.innerHTML = coverHTML(b);
+    }));
+  };
+  draw();
+  return () => { gone = true; close?.(); };
+}
+
+// Covers as addresses on this device (they show at once and can go in the picture).
+const urls = new Map(); // book.cover → data: or blob: URL
+async function loadCoverUrls(books) {
+  await Promise.all(books.map(async (b) => {
+    if (!b.cover || urls.has(b.cover)) return;
+    const url = /^(data|blob):/.test(b.cover) ? b.cover : await cacheCover(b.cover);
+    if (url) urls.set(b.cover, url);
+  }));
+}
+const hue = (s = '') => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+// A cover, drawn over a plain one with the title (seen when there is no picture).
+function coverHTML(b) {
+  const src = urls.get(b.cover) || (/^(https?|data|blob):/.test(b.cover || '') ? b.cover : '');
+  return `<span class="rc-cover" style="--h:${hue(b.title)}"><b>${esc(b.title)}</b>${src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : ''}</span>`;
+}
+
+// ---------------------------------------------------------------- scenes
+// Each: { bg, secs (none: stays), html, update(t, root, music) — t: seconds since it began }
+function buildScenes(d) {
+  const { period, books, talks, words, minutes, loved } = d;
+  const n = books.length;
+  const scenes = [];
+
+  scenes.push({
+    bg: 'night',
+    secs: 5,
+    html: `
+      <div class="rc-open">
+        <div class="rc-book3d" aria-hidden="true"><i class="rc-page"></i><i class="rc-page"></i><i class="rc-page"></i><i class="rc-front"></i></div>
+        <div class="rc-stars" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="left:${(i * 37) % 97}%;top:${(i * 23) % 60}%;animation-delay:${(i % 7) * 0.3}s"></i>`).join('')}</div>
+        <p class="rc-kicker rc-in" style="--d:1.3s">My Reading Journey</p>
+        <h2 class="rc-title rc-in" style="--d:1.7s">${esc(period.title)}<br>${n ? '洋書の旅' : '英語の旅'}</h2>
+        <p class="rc-sub rc-in" style="--d:2.5s">${formatDate(period.from)} – ${formatDate(period.to)}</p>
+      </div>`,
+  });
+
+  if (n) {
+    const gap = n <= 12 ? 0.85 : Math.max(0.16, 10.5 / n);
+    const start = 1.2;
+    let shown = -1;
+    scenes.push({
+      bg: 'shelf',
+      secs: start + gap * n + 2.2,
+      html: `
+        <div class="rc-shelf">
+          <p class="rc-month" aria-live="off">&nbsp;</p>
+          <div class="rc-grid" style="--cols:${columns(n)}">
+            ${books.map((b, i) => `<span class="rc-slot" style="--d:${(start + gap * i).toFixed(2)}s">${coverHTML(b)}</span>`).join('')}
+          </div>
+          <p class="rc-now">&nbsp;</p>
+        </div>`,
+      begin() { shown = -1; },
+      update(t, root, music) {
+        const i = Math.min(n - 1, Math.floor((t - start) / gap));
+        if (i === shown || i < 0) return;
+        shown = i;
+        music.pluck(i);
+        const [y, m] = books[i].finishDate.split('-').map(Number);
+        $('.rc-month', root).textContent = period.key === '12m' ? `${y}年${m}月` : `${m}月`;
+        $('.rc-now', root).textContent = books[i].title;
+      },
+    });
+  }
+
+  loved.forEach((b, i) => scenes.push({
+    bg: 'loved',
+    secs: b.memo ? 6 : 4.4,
+    html: `
+      <div class="rc-loved">
+        <div class="rc-blur" aria-hidden="true">${coverHTML(b)}</div>
+        <p class="rc-kicker rc-in" style="--d:.2s">${i ? 'この本も、大切な1冊' : 'とくに心に残った本'}</p>
+        <div class="rc-big rc-in" style="--d:.4s">${coverHTML(b)}</div>
+        <h2 class="rc-booktitle rc-in" style="--d:.9s">${esc(b.title)}</h2>
+        <p class="rc-rate" aria-label="★${b.rating}">${Array.from({ length: b.rating }, (_, k) => `<i style="--d:${1.2 + k * 0.14}s">★</i>`).join('')}</p>
+        ${b.memo ? `<blockquote class="rc-memo rc-in" style="--d:2.1s"><small>あなたのメモ</small>${esc(excerpt(b.memo, 70))}</blockquote>` : `<p class="rc-sub rc-in" style="--d:2s">${formatDate(b.finishDate)} 読了</p>`}
+      </div>`,
+  }));
+
+  if (n) {
+    const start = 0.6;
+    const gap = Math.min(0.4, 3.2 / n);
+    let count = -1;
+    const [bestMonth, bestCount] = d.month || [];
+    scenes.push({
+      bg: 'sun',
+      secs: start + gap * n + 4,
+      html: `
+        <div class="rc-count">
+          <p class="rc-sub rc-in" style="--d:.1s">${period.ongoing ? 'ここまでに読んだ本は…' : '読み終えた本は…'}</p>
+          <p class="rc-number"><b>0</b><span>冊</span></p>
+          <p class="rc-cheer rc-in" style="--d:${start + gap * n + 0.4}s">${n === 1 ? '1冊を、最後まで読みきった！' : n < 5 ? `${n}つの物語を、最後まで！` : 'こんなに読んだんだ！'}</p>
+          ${bestCount >= 2 && n > bestCount ? `<p class="rc-sub rc-in" style="--d:${start + gap * n + 1.3}s">いちばん読んだのは ${+bestMonth.slice(5)}月（${bestCount}冊）</p>` : ''}
+          <div class="rc-stack" style="--n:${n}">
+            ${books.map((b, i) => `<span style="--h:${hue(b.title)};--w:${72 + (hue(b.title) % 24)}%;--x:${(hue(b.title) % 9) - 4}%;--d:${(start + gap * i).toFixed(2)}s">${n <= 16 ? esc(b.title) : ''}</span>`).join('')}
+          </div>
+        </div>`,
+      begin() { count = -1; },
+      update(t, root, music) {
+        const c = Math.max(0, Math.min(n, Math.floor((t - start - 0.35) / gap) + 1));
+        if (c === count) return;
+        count = c;
+        if (c) music.pluck(c);
+        $('.rc-number b', root).textContent = c;
+      },
+    });
+  }
+
+  if (talks.length || words.length) {
+    const terms = [...new Set(words.map((w) => w.term))].filter((t) => t.length <= 22).slice(0, 12);
+    const rows = [
+      talks.length && ['🎙️', talks.length, '回', '英語で本の話をした'],
+      minutes && ['⏱️', minutes, '分', '英語を話した・聞いた'],
+      words.length && ['🗂️', words.length, '', '新しく出会った言葉'],
+    ].filter(Boolean);
+    scenes.push({
+      bg: 'night',
+      secs: 4.5 + rows.length * 0.7,
+      html: `
+        <div class="rc-stats">
+          <p class="rc-kicker rc-in" style="--d:.1s">${n ? '読むだけじゃない' : 'この期間のがんばり'}</p>
+          ${rows.map(([icon, num, unit, label], i) => `
+          <div class="rc-stat rc-in" style="--d:${0.5 + i * 0.7}s"><span>${icon}</span><p><b data-to="${num}" data-at="${0.5 + i * 0.7}">0</b>${unit}</p><small>${label}</small></div>`).join('')}
+          <div class="rc-terms">${terms.map((t, i) => `<i style="--d:${(1.6 + i * 0.22).toFixed(2)}s">${esc(t)}</i>`).join('')}</div>
+        </div>`,
+      update(t, root) {
+        $$('[data-to]', root).forEach((b) => {
+          const k = Math.max(0, Math.min(1, (t - b.dataset.at) / 1.1));
+          b.textContent = Math.round(b.dataset.to * (1 - (1 - k) ** 3));
+        });
+      },
+    });
+  }
+
+  const who = avatarKey(d.partner?.[0] || data.settings.avatar);
+  const lines = praise(d, who);
+  const at = [0.9, 2.9, 5.6];
+  scenes.push({
+    bg: 'party',
+    secs: 10.5,
+    html: `
+      <div class="rc-praise">
+        <div class="rc-confetti" aria-hidden="true">${Array.from({ length: 36 }, (_, i) => `<i style="left:${(i * 29) % 100}%;--h:${[45, 195, 12, 150, 280][i % 5]};--d:${((i * 7) % 30) / 10}s;--t:${3 + (i % 5) * 0.5}s"></i>`).join('')}</div>
+        <div class="rc-avatar rc-in" style="--d:.1s">${avatarHTML(who)}</div>
+        <div class="rc-bubble">
+          <b>${AVATARS[who].name}</b>
+          ${lines.map(([en, ja], i) => `<p class="rc-in" style="--d:${at[i]}s"><span lang="en">${esc(en)}</span><small>${esc(ja)}</small></p>`).join('')}
+        </div>
+      </div>`,
+    update(t, root) {
+      // The mouth moves while a line appears.
+      const talking = at.some((a, i) => t > a && t < a + 0.5 + lines[i][0].length * 0.035);
+      $('.av', root)?.classList.toggle('mouth-open', talking && Math.sin(t * 17) + Math.sin(t * 7.3) > 0);
+    },
+  });
+
+  scenes.push({
+    bg: 'night',
+    last: true,
+    html: `
+      <div class="rc-end">
+        <img class="rc-picture rc-in" style="--d:.1s" alt="${esc(period.label)}の振り返りの画像">
+        <div class="rc-actions rc-in" style="--d:.6s">
+          <button class="btn btn-primary" data-save disabled>画像を保存・シェア</button>
+          <button class="btn" data-again>↻ もう一度見る</button>
+          <button class="btn" data-close>閉じる</button>
+        </div>
+      </div>`,
+  });
+  return scenes;
+}
+
+const excerpt = (s, max) => { const t = [...String(s).replace(/\s+/g, ' ').trim()]; return t.length > max ? `${t.slice(0, max).join('')}…` : t.join(''); };
+
+// Columns for n covers, so that they fill a tall screen and all fit.
+export function columns(n) {
+  for (const [max, cols] of [[1, 1], [4, 2], [12, 3], [20, 4], [35, 5], [48, 6], [70, 7], [88, 8]]) if (n <= max) return cols;
+  return Math.ceil(Math.sqrt(n * 0.75));
+}
+
+// What the avatar says: [English, Japanese] × 3.
+function praise(d, who) {
+  const name = data.settings.userName;
+  const n = d.books.length;
+  const second = n === 0 ? ['You kept showing up and using your English. That matters.', '英語を使い続けたこと、それがすごいんです。']
+    : n === 1 ? ['You read a whole book, right to the last page. That takes patience.', '1冊を最後のページまで。根気がいることです。']
+      : n < 6 ? [`${n} books, from the first page to the last. Be proud of that.`, `${n}冊も、最初のページから最後まで。誇っていいことです。`]
+        : [`${n} books! Think of all those hours you spent with a story.`, `${n}冊も！物語と過ごした時間を思い出してみて。`];
+  const closing = {
+    emma: ['Well done. Honestly, I mean it.', '本当によく頑張ったね。心からそう思うよ。'],
+    oliver: ["Take a moment to enjoy it. You've earned it.", 'ゆっくり味わって。あなたが頑張った証だから。'],
+    noah: ['Good on you! That was a great effort.', 'やったね！すばらしい頑張りだったよ。'],
+    chloe: ["You did it! I can't wait to see which story finds you next.", 'やったね！次はどんな物語に出会うのか、楽しみ！'],
+  };
+  return [[`${name ? `${name}, l` : 'L'}ook how far you've come!`, `${name ? `${name}さん、` : ''}こんなに進んできたんだね！`], second, closing[who] || closing.emma];
+}
+
+// ---------------------------------------------------------------- player
+function openPlayer(d, music, onClose) {
+  const scenes = buildScenes(d);
+  const box = document.createElement('div');
+  box.className = 'rc';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', '振り返りムービー');
+  box.tabIndex = -1;
+  box.innerHTML = `
+    <div class="rc-frame">
+      <div class="rc-stage"></div>
+      <div class="rc-bars" aria-hidden="true">${scenes.map(() => '<i><b></b></i>').join('')}</div>
+      <div class="rc-tools">
+        <button data-pause aria-label="一時停止">⏸</button>
+        <button data-mute aria-label="音を消す">🔊</button>
+        <button data-x aria-label="閉じる">✕</button>
+      </div>
+    </div>`;
+  document.body.appendChild(box);
+  document.body.classList.add('rc-lock');
+  const stage = $('.rc-stage', box);
+  const bars = $$('.rc-bars b', box);
+
+  let at = -1;
+  let t = 0;
+  let last = 0;
+  let paused = false;
+  let muted = false;
+  let raf = 0;
+  let picture = null; // { blob, url }
+  let closed = false;
+  recapPicture(d, (b) => urls.get(b.cover), columns).then((blob) => {
+    if (closed) return;
+    picture = { blob, url: URL.createObjectURL(blob) };
+    showPicture();
+  }).catch((err) => { console.warn('recap picture', err); });
+
+  function showPicture() {
+    const img = $('.rc-picture', stage);
+    if (!img || !picture) return;
+    img.src = picture.url;
+    $('[data-save]', stage).disabled = false;
+  }
+
+  function go(i) {
+    at = Math.max(0, Math.min(scenes.length - 1, i));
+    t = 0;
+    const s = scenes[at];
+    s.begin?.();
+    stage.innerHTML = `<section class="rc-scene rc-bg-${s.bg}">${s.html}</section>`;
+    bars.forEach((b, k) => (b.style.transform = `scaleX(${k < at || (k === at && s.last) ? 1 : 0})`));
+    if (s.last) {
+      showPicture();
+      $('[data-save]', stage).onclick = save;
+      $('[data-again]', stage).onclick = () => { setPaused(false); go(0); };
+      $('[data-close]', stage).onclick = close;
+    }
+  }
+  function frame(now) {
+    const dt = Math.min(1, Math.max(0, now - last) / 1000); // (keeps up with the CSS animations)
+    last = now;
+    const s = scenes[at];
+    if (!paused) {
+      t += dt;
+      s.update?.(t, stage, music);
+      if (s.secs) {
+        bars[at].style.transform = `scaleX(${Math.min(1, t / s.secs)})`;
+        if (t >= s.secs) go(at + 1);
+      }
+    }
+    raf = requestAnimationFrame(frame);
+  }
+  function setPaused(on) {
+    paused = on;
+    box.classList.toggle('paused', on);
+    const b = $('[data-pause]', box);
+    b.textContent = on ? '▶' : '⏸';
+    b.setAttribute('aria-label', on ? '再生' : '一時停止');
+    if (on) music.pause(); else music.resume();
+  }
+  async function save() {
+    if (!picture) return;
+    const name = `yosho-talk-${d.period.key}.png`;
+    const file = new File([picture.blob], name, { type: 'image/png' });
+    // Phones: the share sheet (save to photos, or send to an app). Else a download.
+    if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return; } catch (err) { if (err.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = picture.url;
+    a.download = name;
+    a.click();
+    toast('画像を保存しました', 'success');
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    cancelAnimationFrame(raf);
+    music.stop();
+    document.removeEventListener('visibilitychange', onHide);
+    document.removeEventListener('keydown', onKey);
+    document.body.classList.remove('rc-lock');
+    box.remove();
+    if (picture) setTimeout(() => URL.revokeObjectURL(picture.url), 30000); // a download may still read it
+    onClose();
+  }
+  const onHide = () => { if (document.hidden) setPaused(true); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowRight' && !scenes[at].last) { setPaused(false); go(at + 1); }
+    else if (e.key === 'ArrowLeft') { setPaused(false); go(at - 1); }
+    else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); setPaused(!paused); }
+  };
+  document.addEventListener('visibilitychange', onHide);
+  document.addEventListener('keydown', onKey);
+  $('[data-pause]', box).onclick = () => setPaused(!paused);
+  $('[data-mute]', box).onclick = (e) => {
+    muted = !muted;
+    music.mute(muted);
+    e.currentTarget.textContent = muted ? '🔇' : '🔊';
+    e.currentTarget.setAttribute('aria-label', muted ? '音を出す' : '音を消す');
+  };
+  $('[data-x]', box).onclick = close;
+  // Tap: the left third goes back, the rest goes on (not on the last scene's buttons).
+  stage.onclick = (e) => {
+    if (e.target.closest('button')) return;
+    const r = stage.getBoundingClientRect();
+    const back = e.clientX - r.left < r.width / 3;
+    if (!back && scenes[at].last) return;
+    setPaused(false);
+    go(at + (back ? -1 : 1));
+  };
+  go(0);
+  box.focus();
+  raf = requestAnimationFrame((now) => { last = now; frame(now); });
+  return close;
+}

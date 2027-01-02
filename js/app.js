@@ -7,6 +7,7 @@ import { renderSettings } from './settings.js';
 import { renderAvatarCheck } from './avatar-check.js';
 import { renderHistory } from './history.js';
 import { renderDict } from './dict.js';
+import { renderRecap } from './recap.js';
 import { renderLogin } from './login.js';
 import { CLOUD, initCloud, signedIn } from './cloud.js';
 import { loadCovers } from './covers.js';
@@ -21,6 +22,7 @@ const routes = {
   avatars: renderAvatarCheck,
   history: renderHistory,
   dict: renderDict,
+  recap: renderRecap,
   login: renderLogin,
 };
 
@@ -37,7 +39,7 @@ function route() {
   view.innerHTML = '';
   view.className = `view view-${name}`;
   cleanup = render(view, params) || null;
-  const navKey = name === 'book' ? 'books' : name === 'avatars' ? 'settings' : name;
+  const navKey = name === 'book' || name === 'recap' ? 'books' : name === 'avatars' ? 'settings' : name;
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
   window.scrollTo(0, 0);
 }
